@@ -54,9 +54,10 @@ function SubnetModal({ open, onClose, initial, onSaved }) {
     e.preventDefault();
     setSaving(true);
     try {
+      let newId = null;
       if (initial) await api.put(`/ipam/subnets/${initial.id}`, form);
-      else         await api.post('/ipam/subnets', form);
-      onSaved();
+      else         newId = (await api.post('/ipam/subnets', form)).data.id;
+      onSaved(newId);
       onClose();
     } catch (err) {
       alert(err.response?.data?.error || t('error'));
@@ -116,7 +117,7 @@ function AddressDetails({ a, activeDays }) {
       })
       .catch(() => alive && setWhere(false));
     return () => { alive = false; };
-  }, [a?.ip]);
+  }, [a?.ip, a?.status]);
 
   if (!a) return <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{t('ipam_pick_address')}</div>;
 
@@ -201,14 +202,15 @@ export default function IpamPage() {
   useEffect(() => { loadSubnets(); }, [loadSubnets]);
   useEffect(() => { loadDetail(selId); setSelIp(null); setScanMsg(''); }, [selId, loadDetail]);
 
-  async function scanNow() {
+  // id: רשת חדשה נסרקת מיד אחרי השמירה, עוד לפני שהיא נבחרה ב-state
+  async function scanNow(id = selId) {
     setScanning(true);
     setScanMsg('');
     try {
-      const r = await api.post(`/ipam/subnets/${selId}/scan`, {}, { timeout: 120000 });
+      const r = await api.post(`/ipam/subnets/${id}/scan`, {}, { timeout: 120000 });
       setScanMsg(t('ipam_scan_done', { alive: r.data.alive, scanned: r.data.scanned }));
       loadSubnets();
-      loadDetail(selId);
+      loadDetail(id);
     } catch (err) {
       alert(err.response?.data?.error || t('error'));
     } finally {
@@ -228,7 +230,8 @@ export default function IpamPage() {
 
   const sub = detail?.subnet;
   const addresses = detail?.addresses || [];
-  const nextFree = addresses.find(a => a.status === 'free');
+  // לפני הסריקה הראשונה "פנויה" מבוססת רק על ARP, ולכן לא מציעים כתובת
+  const nextFree = sub?.last_scan_at ? addresses.find(a => a.status === 'free') : null;
   const selAddr = addresses.find(a => a.ip === selIp) || null;
   // רשת גדולה מ-/24 מחולקת לבלוקים של 256, כדי שקל למצוא כתובת
   const blocks = [];
@@ -282,7 +285,7 @@ export default function IpamPage() {
                   </div>
                   {isAdmin && (
                     <div style={{ marginInlineStart: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button className="nm-btn nm-btn-primary" disabled={scanning} onClick={scanNow}>
+                      <button className="nm-btn nm-btn-primary" disabled={scanning} onClick={() => scanNow()}>
                         {scanning ? t('ipam_scanning') : `📡 ${t('ipam_scan_now')}`}
                       </button>
                       <button className="nm-btn nm-btn-ghost" onClick={() => setModal({ open: true, initial: sub })}>✏️ {t('edit')}</button>
@@ -297,6 +300,9 @@ export default function IpamPage() {
                     : t('ipam_never_scanned')}
                   {' · '}{sub.scan_daily ? t('ipam_daily_on') : t('ipam_daily_off')}
                 </div>
+                {!sub.last_scan_at && !scanning && (
+                  <div style={{ fontSize: 13, marginTop: 6, color: STATUS.past.color }}>⚠ {t('ipam_unscanned_warn')}</div>
+                )}
                 {scanMsg && <div style={{ fontSize: 13, marginTop: 6, color: STATUS.free.color }}>{scanMsg}</div>}
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12, alignItems: 'center' }}>
@@ -377,7 +383,12 @@ export default function IpamPage() {
       <SubnetModal
         open={modal.open} initial={modal.initial}
         onClose={() => setModal({ open: false, initial: null })}
-        onSaved={() => { loadSubnets(); if (selId) loadDetail(selId); }}
+        onSaved={(newId) => {
+          loadSubnets();
+          // רשת חדשה: בוחרים אותה וסורקים מיד, כדי שמכשירים שלא מופיעים ב-ARP לא יוצגו כפנויים
+          if (newId) { setSelId(newId); scanNow(newId); }
+          else if (selId) loadDetail(selId);
+        }}
       />
     </div>
   );

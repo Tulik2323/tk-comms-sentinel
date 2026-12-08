@@ -2,6 +2,16 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.17.1] — 2026-12-08
+
+### Fixed
+- **A new subnet showed live addresses as free until someone pressed Scan now.** Before the first scan the map
+  knows only addresses from the switches' ARP data, and some hosts never appear there (11 in the first real /24,
+  one of them the address the screen offered as "first free"). A subnet is now scanned right after it is saved, and
+  while a subnet has never been scanned the screen shows a warning and does not offer a "first free" address.
+- The address details panel did not load the switch and port when an address changed from free to in use after a
+  scan while it was selected.
+
 ## [1.17.0] — 2026-12-08
 
 ### Added
@@ -19,7 +29,7 @@ All notable changes to TK Comms Sentinel are documented here.
   the history; hostnames are looked up for them like for ARP addresses.
 - Subnet add, change, delete and scan are written to the Audit log.
 
- — 2026-12-08
+## [1.16.1] — 2026-12-08
 
 ### Fixed
 - **The watchdog closed a poller that had just woken up.** On 2026-12-07 at 03:07 and on 2026-12-08 at 10:11 the
@@ -43,7 +53,7 @@ All notable changes to TK Comms Sentinel are documented here.
   (`[DB] פקודה איטית`), in the poller and in the web process. Together these show next time whether a freeze came
   from the server or from the code.
 
- — 2026-11-18
+## [1.16.0] — 2026-11-18
 
 ### Added
 - **Reset for recurring alerts.** The "Needs review: recurring alerts" panel at the top of the Alerts screen now has
@@ -52,7 +62,7 @@ All notable changes to TK Comms Sentinel are documented here.
   alerts again on 3 different days. No alert is deleted: the events stay in the log, and the reset time is kept in
   a new `alert_recurring_resets` table. Every reset is written to the Audit log.
 
- — 2026-11-15
+## [1.15.8] — 2026-11-15
 
 ### Fixed
 - **The poller choked on its own database writes, stopped writing its heartbeat, and the watchdog closed it.** On
