@@ -2,6 +2,17 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.0] — 2026-12-08
+
+### Added
+- **Neighbors screen** (menu: Neighbors). Each link between two monitored switches, found from LLDP, is shown with
+  the port on each side and the VLANs that cross the link. A VLAN that appears on one side only is shown in orange,
+  so a VLAN missing from one switch can be found without logging in to each switch. Searching for a VLAN number
+  lists the links that carry it. Links not seen for 24 hours are hidden. A link is compared only when both switches
+  have VLAN data; until then it shows "no comparison".
+- **VLANs per port** (`port_vlans`). Every second poll of a switch, the poller reads which VLANs each port carries
+  (Q-BRIDGE MIB: egress and untagged sets) and stores them. Rows not seen in the latest read are removed.
+
 ## [1.17.1] — 2026-12-08
 
 ### Fixed

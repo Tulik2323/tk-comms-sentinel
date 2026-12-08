@@ -26,6 +26,7 @@ const Icons = {
   watchdog:    '🔌',
   inventory:   '📦',
   ipam:        '🌐',
+  neighbors:   '🔗',
   help:        '❓',
   logout:      '🚪',
   dark:        '🌙',
@@ -262,6 +263,7 @@ export default function Layout({ children }) {
           <NavItem to="/"             icon={Icons.dashboard}   label={t('dashboard')}    />
           <NavItem to="/devices"      icon={Icons.devices}     label={t('devices')}      />
           <NavItem to="/topology"     icon={Icons.topology}    label={t('topology')}     />
+          <NavItem to="/neighbors"    icon={Icons.neighbors}   label={t('neighbors')}    />
           <NavItem to="/map"          icon={Icons.map}         label={t('map')}          />
           <NavItem to="/alerts"       icon={Icons.alerts}      label={t('alerts')}       />
           <NavItem to="/port-changes" icon={Icons.portChanges} label={t('port_changes')} />

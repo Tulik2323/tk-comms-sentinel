@@ -27,6 +27,9 @@ const OID = {
   // Q-Bridge VLAN (dot1q)
   dot1dBasePortIfIndex: '1.3.6.1.2.1.17.1.4.1.2',   // bridge port -> ifIndex
   dot1qPvid:            '1.3.6.1.2.1.17.7.1.4.5.1.1', // bridge port -> PVID
+  // Q-Bridge: אילו פורטים חברים בכל VLAN (dot1qVlanCurrentTable, אינדקס = timeMark.vlanId)
+  dot1qVlanCurrentEgress:   '1.3.6.1.2.1.17.7.1.4.2.1.4', // פורטי הגשר החברים (עם תג או בלי)
+  dot1qVlanCurrentUntagged: '1.3.6.1.2.1.17.7.1.4.2.1.5', // פורטי הגשר שמעבירים בלי תג
   // Bridge MAC table
   dot1dTpFdbPort:       '1.3.6.1.2.1.17.4.3.1.2',   // MAC(oid) -> bridge port
   dot1dTpFdbStatus:     '1.3.6.1.2.1.17.4.3.1.3',   // MAC(oid) -> status (3=learned)
@@ -928,6 +931,67 @@ async function getPortVlans(device) {
   }
 }
 
+// קבל את ה-VLANים שכל פורט חבר בהם (Q-BRIDGE). מחזיר [{ if_index, vlan_id, untagged }].
+// untagged=1: הפורט מעביר את ה-VLAN בלי תג (פורט גישה). untagged=0: חבר עם תג (trunk).
+// אם יש כמה timeMark לאותו VLAN, לוקחים את החדש ביותר.
+async function getVlanMembership(device) {
+  const session = createSession(device);
+  try {
+    const [bridgeRows, egressRows, untaggedRows] = await Promise.all([
+      snmpWalk(session, OID.dot1dBasePortIfIndex).catch(() => []),
+      snmpWalk(session, OID.dot1qVlanCurrentEgress).catch(() => []),
+      snmpWalk(session, OID.dot1qVlanCurrentUntagged).catch(() => []),
+    ]);
+
+    const bridgeToIf = {};
+    for (const r of bridgeRows) {
+      const parts = r.oid.split('.');
+      bridgeToIf[parts[parts.length - 1]] = toNum(r.value);
+    }
+
+    const egress   = latestVlanRows(egressRows);
+    const untagged = latestVlanRows(untaggedRows);
+
+    const result = [];
+    for (const [vlanId, row] of egress) {
+      const untaggedPorts = new Set(untagged.has(vlanId) ? bitmapPorts(untagged.get(vlanId).bits) : []);
+      for (const bridgePort of bitmapPorts(row.bits)) {
+        const ifIndex = bridgeToIf[bridgePort];
+        if (!ifIndex) continue;
+        result.push({ if_index: ifIndex, vlan_id: vlanId, untagged: untaggedPorts.has(bridgePort) ? 1 : 0 });
+      }
+    }
+    return result;
+  } finally {
+    safeClose(session);
+  }
+}
+
+// מספר VLAN -> השורה החדשה ביותר שלו (לפי timeMark)
+function latestVlanRows(rows) {
+  const best = new Map();
+  for (const r of rows) {
+    const parts = r.oid.split('.');
+    const vlanId = parseInt(parts[parts.length - 1], 10);
+    const mark   = parseInt(parts[parts.length - 2], 10);
+    const cur = best.get(vlanId);
+    if (!cur || mark > cur.mark) best.set(vlanId, { mark, bits: r.value });
+  }
+  return best;
+}
+
+// מפת סיביות של Q-BRIDGE: הסיבית הגבוהה של הבייט הראשון היא פורט הגשר 1, וכך הלאה
+function bitmapPorts(value) {
+  const buf = Buffer.isBuffer(value) ? value : Buffer.from(value || []);
+  const ports = [];
+  for (let i = 0; i < buf.length; i++) {
+    for (let bit = 0; bit < 8; bit++) {
+      if (buf[i] & (0x80 >> bit)) ports.push(i * 8 + bit + 1);
+    }
+  }
+  return ports;
+}
+
 // קבל טבלת bridge MAC (dot1dTpFdbTable) — מחזיר [{ mac, if_index }] עם הפורט הפיזי
 async function getMacBridgeTable(device) {
   const session = createSession(device);
@@ -997,4 +1061,4 @@ async function getArpTable(device) {
   }
 }
 
-module.exports = { getDeviceInfo, getInterfaces, getLldpNeighbors, getCpuMemory, getPortStatuses, getHardwareStatus, getStackMembers, getPortVlans, getArpTable, getMacBridgeTable, pingSnmp, snmpAlive, snmpUptime, explainSnmpError, parseVendorModel, OID };
+module.exports = { getDeviceInfo, getInterfaces, getLldpNeighbors, getCpuMemory, getPortStatuses, getHardwareStatus, getStackMembers, getPortVlans, getVlanMembership, getArpTable, getMacBridgeTable, pingSnmp, snmpAlive, snmpUptime, explainSnmpError, parseVendorModel, OID };

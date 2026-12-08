@@ -22,6 +22,7 @@ import WatchdogPage    from './pages/WatchdogPage';
 import InventoryPage   from './pages/InventoryPage';
 import HelpPage        from './pages/HelpPage';
 import IpamPage        from './pages/IpamPage';
+import NeighborsPage   from './pages/NeighborsPage';
 
 function AppRoutes() {
   return (
@@ -145,6 +146,14 @@ function AppRoutes() {
         <ProtectedRoute>
           <Layout>
             <IpamPage />
+          </Layout>
+        </ProtectedRoute>
+      } />
+
+      <Route path="/neighbors" element={
+        <ProtectedRoute>
+          <Layout>
+            <NeighborsPage />
           </Layout>
         </ProtectedRoute>
       } />

@@ -257,6 +257,19 @@ async function initDb() {
   `);
   try { _sqlDb.exec('CREATE INDEX IF NOT EXISTS idx_ip_history_num ON ip_history(ip_num)'); } catch (_) {}
 
+  // VLANים שכל פורט חבר בהם (Q-BRIDGE), לדף "שכנים". ה-poller כותב אותה כל כמה סבבים,
+  // ושורה שלא נראתה בסבב האחרון נמחקת. untagged=1 הפורט בלי תג, 0 עם תג (trunk).
+  _sqlDb.exec(`
+    CREATE TABLE IF NOT EXISTS port_vlans (
+      device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      if_index   INTEGER NOT NULL,
+      vlan_id    INTEGER NOT NULL,
+      untagged   INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (device_id, if_index, vlan_id)
+    )
+  `);
+
   // טוקנים (לפי jti) שבוטלו ביציאה מהמערכת. שורה שהטוקן שלה פג ממילא נמחקת בניקוי.
   _sqlDb.exec(`
     CREATE TABLE IF NOT EXISTS revoked_tokens (

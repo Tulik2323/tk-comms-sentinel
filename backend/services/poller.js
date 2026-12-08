@@ -2,7 +2,7 @@
 // פועל ברקע, בודק כל מכשיר לפי poll_interval_sec שלו
 const cron = require('node-cron');
 const { getDb } = require('../db/database');
-const { getDeviceInfo, getInterfaces, getLldpNeighbors, getCpuMemory, getHardwareStatus, getStackMembers, getPortVlans, getArpTable, getMacBridgeTable, explainSnmpError, parseVendorModel } = require('./snmp');
+const { getDeviceInfo, getInterfaces, getLldpNeighbors, getCpuMemory, getHardwareStatus, getStackMembers, getPortVlans, getVlanMembership, getArpTable, getMacBridgeTable, explainSnmpError, parseVendorModel } = require('./snmp');
 const { saveMetrics, pruneOldMetrics } = require('./history');
 const { checkThresholds, checkDeviceDown, resolveDeviceDown, alertDeviceReboot, maintainAlertEvents, sendAlertEmail, emailAllowed } = require('./alerts');
 const { logAudit } = require('../db/audit');
@@ -35,6 +35,10 @@ const MAC_POLL_EVERY = 5;
 // הפעלת ה-poller, כך שהמספר מתמלא מיד אחרי עדכון גרסה.
 const stackPollCount  = new Map();
 const STACK_POLL_EVERY = 12;
+
+// VLAN לכל פורט (לדף "שכנים"): כל כמה סבבים, כמו ה-MAC. ה-VLANים במתג משתנים לעיתים רחוקות.
+const vlanPollCount  = new Map();
+const VLAN_POLL_EVERY = 2;
 
 // כתיבת הרבה שורות בלי לחנוק את התהליך: כל מנה בפעולה אחת (commit אחד), ובין המנות התהליך
 // מתפנה לטיימרים (בדיקת ה-ping המהירה, ה-heartbeat). מתג אחד מחזיר עד ~5,000 כתובות MAC;
@@ -341,6 +345,28 @@ async function pollDevice(device, opts = {}) {
           // כל מתג רואה כמעט את כל הכתובות ברשת (3,500-4,800 שורות). שורה-שורה זה לקח עד כ-8 שניות
           // למתג שבהן התהליך לא עשה דבר אחר (נמדד על העתק של מסד הנתונים, 15/11/2026)
           await writeInChunks(db, bridgeEntries, e => bridgeUpsert.run(e.mac, device.id, e.if_index));
+        }
+      }
+    } catch (_) {}
+
+    // --- VLAN לכל פורט (לדף "שכנים"), כל VLAN_POLL_EVERY סבבים. שורה שלא נראתה בסבב הזה נמחקת ---
+    try {
+      const vcount = vlanPollCount.has(device.id)
+        ? vlanPollCount.get(device.id) + 1
+        : 1 + (device.id % VLAN_POLL_EVERY);
+      vlanPollCount.set(device.id, vcount);
+      if (vcount % VLAN_POLL_EVERY === 1) {
+        const members = await getVlanMembership(device);
+        if (members.length > 0) {
+          const upsertVlan = db.prepare(`
+            INSERT INTO port_vlans (device_id, if_index, vlan_id, untagged, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(device_id, if_index, vlan_id) DO UPDATE SET
+              untagged   = excluded.untagged,
+              updated_at = excluded.updated_at
+          `);
+          await writeInChunks(db, members, m => upsertVlan.run(device.id, m.if_index, m.vlan_id, m.untagged, now));
+          db.prepare('DELETE FROM port_vlans WHERE device_id = ? AND updated_at < ?').run(device.id, now);
         }
       }
     } catch (_) {}
