@@ -41,12 +41,10 @@ function getNeighborLinks() {
   }
 
   const vlansByPort   = new Map(); // "מכשיר:פורט" -> [{ vlan, untagged }]
-  const devicesWithVlans = new Set();
   for (const r of db.prepare('SELECT device_id, if_index, vlan_id, untagged FROM port_vlans ORDER BY vlan_id').all()) {
     const k = portKey(r.device_id, r.if_index);
     if (!vlansByPort.has(k)) vlansByPort.set(k, []);
     vlansByPort.get(k).push({ vlan: r.vlan_id, untagged: !!r.untagged });
-    devicesWithVlans.add(r.device_id);
   }
 
   // שורות LLDP לפי זוג (מכשיר מדווח, שכן). כך מוצאים מדיווח השכן את הפורט שלו
@@ -103,10 +101,8 @@ function getNeighborLinks() {
       port_alias:   port?.if_alias || null,
       port_matched: !!port,
       oper_status:  port?.oper_status || null,
-      // null = אין נתוני VLAN למכשיר הזה, אז לא אפשר להשוות
-      vlans: devicesWithVlans.has(end.dev) && end.port != null
-        ? (vlansByPort.get(portKey(end.dev, end.port)) || [])
-        : null,
+      // null = אין שורות VLAN לפורט הזה. רשימה ריקה לא נחשבת נתון: היא הייתה מסמנת כל VLAN של הצד השני כחסר
+      vlans: end.port != null ? (vlansByPort.get(portKey(end.dev, end.port)) || null) : null,
     };
   };
 

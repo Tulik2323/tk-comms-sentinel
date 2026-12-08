@@ -2,6 +2,14 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.1] — 2026-12-08
+
+### Fixed
+- **The neighbors screen flagged links that had no VLAN data.** When one port had no VLAN data at all, every VLAN of
+  the other side was shown as missing, and the link counted as a mismatch. A link is now compared only when both
+  ports have VLAN data; otherwise it shows "no comparison". On a copy of the live data, the flagged links went from
+  40 to 17.
+
 ## [1.18.0] — 2026-12-08
 
 ### Added
