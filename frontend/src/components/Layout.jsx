@@ -25,6 +25,7 @@ const Icons = {
   license:     '🔑',
   watchdog:    '🔌',
   inventory:   '📦',
+  ipam:        '🌐',
   help:        '❓',
   logout:      '🚪',
   dark:        '🌙',
@@ -267,6 +268,7 @@ export default function Layout({ children }) {
           <NavItem to="/watchdog"     icon={Icons.watchdog}    label={t('watchdog')}     />
           <NavItem to="/trends"       icon={Icons.trends}      label={t('trends')}       />
           <NavItem to="/inventory"    icon={Icons.inventory}   label={t('inventory')}    />
+          <NavItem to="/ipam"         icon={Icons.ipam}        label={t('ipam')}         />
           {user?.role === 'admin' && (
             <NavItem to="/audit"   icon={Icons.audit}     label={t('audit')}       />
           )}

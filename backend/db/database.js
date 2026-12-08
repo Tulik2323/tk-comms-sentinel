@@ -227,6 +227,36 @@ async function initDb() {
     )
   `);
 
+  // כתובות IP (דף "כתובות IP", ראה services/ipam.js). ip_subnets: הרשתות שמנהל הגדיר.
+  // ip_history: לכל כתובת שנראתה אי פעם (בטבלאות ה-ARP או בסריקת ping), מתי לראשונה ומתי לאחרונה.
+  // בניגוד ל-mac_entries, שנמחקת אחרי 30 יום, ההיסטוריה הזו נשמרת, כדי שאפשר יהיה לדעת שכתובת
+  // "פנויה" הייתה בשימוש בעבר. ip_num הוא הכתובת כמספר, לשאילתות לפי טווח.
+  _sqlDb.exec(`
+    CREATE TABLE IF NOT EXISTS ip_subnets (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      cidr            TEXT    NOT NULL UNIQUE,
+      name            TEXT,
+      vlan            TEXT,
+      description     TEXT,
+      scan_daily      INTEGER NOT NULL DEFAULT 1,
+      last_scan_at    INTEGER,
+      last_scan_alive INTEGER,
+      created_at      INTEGER DEFAULT (unixepoch())
+    )
+  `);
+  _sqlDb.exec(`
+    CREATE TABLE IF NOT EXISTS ip_history (
+      ip           TEXT    PRIMARY KEY,
+      ip_num       INTEGER NOT NULL,
+      first_seen   INTEGER NOT NULL,
+      last_seen    INTEGER NOT NULL,
+      last_mac     TEXT,
+      last_source  TEXT,
+      last_ping_at INTEGER
+    )
+  `);
+  try { _sqlDb.exec('CREATE INDEX IF NOT EXISTS idx_ip_history_num ON ip_history(ip_num)'); } catch (_) {}
+
   // טוקנים (לפי jti) שבוטלו ביציאה מהמערכת. שורה שהטוקן שלה פג ממילא נמחקת בניקוי.
   _sqlDb.exec(`
     CREATE TABLE IF NOT EXISTS revoked_tokens (

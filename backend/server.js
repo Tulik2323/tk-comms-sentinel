@@ -59,6 +59,7 @@ const inventoryRouter    = require('./routes/inventory');
 const layoutRouter       = require('./routes/layout');
 const helpRouter         = require('./routes/help');
 const systemStatusRouter = require('./routes/systemStatus');
+const ipamRouter         = require('./routes/ipam');
 
 const app  = express();
 const PORT = process.env.PORT || 3001;
@@ -156,6 +157,7 @@ app.use('/api/tools',      toolsRouter);
 app.use('/api/dashboard',  dashboardRouter);
 app.use('/api/reports',    reportsRouter);
 app.use('/api/search',        searchRouter);
+app.use('/api/ipam',          ipamRouter);
 app.use('/api/port-changes',  portChangesRouter);
 app.use('/api/trends',        trendsRouter);
 app.use('/api/updates',      updatesRouter);

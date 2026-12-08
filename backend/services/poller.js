@@ -13,6 +13,7 @@ const { startFastPing, pingReachable } = require('./fastPing');
 const { beat, checkDisk, reportStartupGap } = require('./systemHealth');
 const { deviceLabel } = require('../lib/deviceLabel');
 const { startLoopWatch } = require('./loopWatch');
+const { syncFromArp, dailyScan } = require('./ipam');
 
 // Map: deviceId -> last poll timestamp
 const lastPollTime = new Map();
@@ -629,6 +630,13 @@ function startPoller() {
       .catch(err => console.error('[Poller] שליחת התראות פורט לטלגרם נכשלה:', err.message));
   });
   maintainAlerts();
+
+  // כתובות IP (ראה services/ipam.js): העתקה מטבלאות ה-ARP להיסטוריה כל 10 דקות, ודקה אחרי
+  // ההפעלה. סריקת ping יומית ב-10:30, כשרוב המחשבים דלוקים.
+  const ipSync = () => { syncFromArp().catch(err => console.warn('[IPAM] סנכרון מ-ARP נכשל:', err.message)); };
+  cron.schedule('4,14,24,34,44,54 * * * *', ipSync);
+  setTimeout(ipSync, 60 * 1000).unref();
+  cron.schedule('30 10 * * *', () => { dailyScan().catch(err => console.warn('[IPAM] סריקה יומית נכשלה:', err.message)); });
 
   // רענון hostname (reverse DNS) לכתובות IP שנצפו ב-mac_entries — כל 5 דקות
   cron.schedule('*/5 * * * *', () => {

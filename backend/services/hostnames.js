@@ -29,13 +29,14 @@ async function refreshStaleHostnames() {
   const db = getDb();
   const cutoff = Math.floor(Date.now() / 1000) - TTL_SEC;
 
+  // גם כתובות שנמצאו רק בסריקת ping (ip_history, ב-30 הימים האחרונים) מקבלות שם
   const candidates = db.prepare(`
-    SELECT DISTINCT ip_address AS ip
-    FROM mac_entries
-    WHERE ip_address IS NOT NULL AND ip_address != ''
-      AND ip_address NOT IN (
-        SELECT ip FROM hostname_cache WHERE resolved_at > ?
-      )
+    SELECT ip FROM (
+      SELECT DISTINCT ip_address AS ip FROM mac_entries WHERE ip_address IS NOT NULL AND ip_address != ''
+      UNION
+      SELECT ip FROM ip_history WHERE last_seen > unixepoch() - 30*86400
+    )
+    WHERE ip NOT IN (SELECT ip FROM hostname_cache WHERE resolved_at > ?)
     LIMIT ?
   `).all(cutoff, BATCH_SIZE);
 

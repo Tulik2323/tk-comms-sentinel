@@ -2,7 +2,24 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
-## [1.16.1] — 2026-12-08
+## [1.17.0] — 2026-12-08
+
+### Added
+- **IP addresses screen** (menu: IP addresses), to replace a separate IPAM tool. An admin defines subnets
+  (from /22 to /30, no overlaps) with a name, VLAN and description. Each subnet is shown as a color map of its
+  addresses: free (never seen), in use (seen in the last 7 days), was in use (seen before that), and monitored
+  devices. Clicking an address shows its MAC, hostname, first and last seen, the source (switch ARP table or ping
+  scan), and the switch and port where it was seen. The first free address is shown with one-click copy.
+- **Address history that is kept for good** (`ip_history`). Every 10 minutes the poller copies each IP from the
+  switches' ARP data (`mac_entries`, which only keeps 30 days) with its first and last time seen and last MAC, so an
+  address that looks free can still show that it was used months ago. On the first run it is filled from the
+  30 days already collected.
+- **Ping scan** of a subnet: daily at 10:30 for subnets marked for it (on by default), and on demand with
+  **Scan now** (admins). 32 pings in parallel, so a /24 takes a few seconds. Addresses that answer are recorded in
+  the history; hostnames are looked up for them like for ARP addresses.
+- Subnet add, change, delete and scan are written to the Audit log.
+
+ — 2026-12-08
 
 ### Fixed
 - **The watchdog closed a poller that had just woken up.** On 2026-12-07 at 03:07 and on 2026-12-08 at 10:11 the

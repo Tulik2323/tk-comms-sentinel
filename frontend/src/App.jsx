@@ -21,6 +21,7 @@ import LicensePage     from './pages/LicensePage';
 import WatchdogPage    from './pages/WatchdogPage';
 import InventoryPage   from './pages/InventoryPage';
 import HelpPage        from './pages/HelpPage';
+import IpamPage        from './pages/IpamPage';
 
 function AppRoutes() {
   return (
@@ -136,6 +137,14 @@ function AppRoutes() {
         <ProtectedRoute>
           <Layout>
             <InventoryPage />
+          </Layout>
+        </ProtectedRoute>
+      } />
+
+      <Route path="/ipam" element={
+        <ProtectedRoute>
+          <Layout>
+            <IpamPage />
           </Layout>
         </ProtectedRoute>
       } />
