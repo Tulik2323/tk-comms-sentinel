@@ -35,6 +35,21 @@ function toBindable(v) {
 // בלולאות חמות, ואין טעם לקמפל אותן מחדש בכל איטרציה.
 const _stmtCache = new Map();
 
+// פקודה איטית: כל קריאה למסד היא סינכרונית ועוצרת את כל התהליך עד שהיא נגמרת. פקודה שלקחה
+// יותר מ-3 שניות נרשמת ללוג עם תחילת ה-SQL, כדי שבהקפאה הבאה יהיה ברור מה עצר את התהליך
+// (מסד נעול, דיסק איטי או שאילתה כבדה), ולא רק שהוא עמד.
+const SLOW_SQL_MS = 3000;
+function timed(label, fn) {
+  const t0 = process.hrtime.bigint();
+  try { return fn(); }
+  finally {
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (ms >= SLOW_SQL_MS) {
+      console.warn(`[DB] פקודה איטית ${(ms / 1000).toFixed(1)} שניות: ${label.replace(/\s+/g, ' ').trim().slice(0, 120)}`);
+    }
+  }
+}
+
 function compiled(sql) {
   let stmt = _stmtCache.get(sql);
   if (!stmt) {
@@ -50,15 +65,15 @@ class Statement {
   }
 
   all(...args) {
-    return compiled(this._sql).all(...args.flat().map(toBindable));
+    return timed(this._sql, () => compiled(this._sql).all(...args.flat().map(toBindable)));
   }
 
   get(...args) {
-    return compiled(this._sql).get(...args.flat().map(toBindable));
+    return timed(this._sql, () => compiled(this._sql).get(...args.flat().map(toBindable)));
   }
 
   run(...args) {
-    const { changes, lastInsertRowid } = compiled(this._sql).run(...args.flat().map(toBindable));
+    const { changes, lastInsertRowid } = timed(this._sql, () => compiled(this._sql).run(...args.flat().map(toBindable)));
     // node:sqlite עשוי להחזיר BigInt בטבלאות גדולות — הקוד הקורא מצפה למספר
     return {
       changes:         typeof changes === 'bigint' ? Number(changes) : changes,
@@ -76,7 +91,7 @@ class DbFacade {
 
   // מריץ SQL מרובה-שאילתות (למשל schema.sql)
   exec(sql) {
-    _sqlDb.exec(sql);
+    timed(sql, () => _sqlDb.exec(sql));
   }
 
   // PRAGMA: journal_mode, foreign_keys וכו'
@@ -87,10 +102,10 @@ class DbFacade {
   // עוטף פונקציה ב-transaction
   transaction(fn) {
     return (...args) => {
-      _sqlDb.exec('BEGIN');
+      timed('BEGIN', () => _sqlDb.exec('BEGIN'));
       try {
         const result = fn(...args);
-        _sqlDb.exec('COMMIT');
+        timed('COMMIT', () => _sqlDb.exec('COMMIT'));
         return result;
       } catch (e) {
         try { _sqlDb.exec('ROLLBACK'); } catch {}

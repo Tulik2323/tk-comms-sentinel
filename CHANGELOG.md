@@ -2,7 +2,31 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
-## [1.16.0] — 2026-11-18
+## [1.16.1] — 2026-12-08
+
+### Fixed
+- **The watchdog closed a poller that had just woken up.** On 2026-12-07 at 03:07 and on 2026-12-08 at 10:11 the
+  watchdog closed the poller after its heartbeat was 6-9 minutes old. In both cases the hardening project's detection
+  engine, a separate process, stopped in the same minutes, so most likely the whole server (a VMware VM) froze rather
+  than the poller. On 2026-12-08 the poller woke up and wrote a log line at 10:11:30, and the watchdog, waking up at
+  the same moment, closed it at 10:11:31. Before closing a running poller the watchdog now waits up to 45 seconds for
+  a fresh heartbeat (FastPing writes one every 20 seconds); if one comes, the poller keeps running and no "stopped"
+  alert is sent.
+- **The nightly MAC cleanup stopped the poller for about 2.5 minutes.** At 00:41 one `DELETE` scanned the whole
+  `mac_entries` table (about 1M rows, no index on `last_seen`). It now walks the table by primary key, 2,000 rows at
+  a time, and yields between chunks. On a copy of the database: 5,878 old rows deleted in 6 seconds, with no single
+  block longer than about 1 second. No new index was added, because it would cost an extra write for each of the
+  thousands of MAC rows updated in every MAC round.
+
+### Added
+- **A log line every time the poller stops for 15 seconds or more,** with how long it stopped, how much CPU it used,
+  and the likely reason: busy computing, waiting (disk, locked database, or the whole server stopped), or a jump of
+  the system clock, which points to a frozen VM (`[LoopWatch]` in `poller.log`).
+- **A log line for every database statement that takes 3 seconds or more,** with the start of its SQL
+  (`[DB] פקודה איטית`), in the poller and in the web process. Together these show next time whether a freeze came
+  from the server or from the code.
+
+ — 2026-11-18
 
 ### Added
 - **Reset for recurring alerts.** The "Needs review: recurring alerts" panel at the top of the Alerts screen now has

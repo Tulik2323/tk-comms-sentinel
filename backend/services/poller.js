@@ -12,6 +12,7 @@ const { noteFailure, noteRecovery, closeOrphanOutage, noteUptime, markPathOutage
 const { startFastPing, pingReachable } = require('./fastPing');
 const { beat, checkDisk, reportStartupGap } = require('./systemHealth');
 const { deviceLabel } = require('../lib/deviceLabel');
+const { startLoopWatch } = require('./loopWatch');
 
 // Map: deviceId -> last poll timestamp
 const lastPollTime = new Map();
@@ -544,21 +545,43 @@ async function pruneSamples() {
   while (del.run().changes > 0) await new Promise(r => setImmediate(r));
 }
 
-// שינויי פורטים (14 יום) וכתובות MAC (30 יום): פעם ביום מספיק. המחיקה מה-MAC סורקת מיליון שורות.
-function pruneTables() {
+// שינויי פורטים (14 יום) וכתובות MAC (30 יום): פעם ביום מספיק.
+// בטבלת ה-MAC יש כמיליון שורות ואין אינדקס על last_seen. מחיקה אחת סרקה את כל הטבלה והעמידה
+// את התהליך כ-2.5 דקות כל לילה ב-00:41. אינדקס היה עולה בכתיבה נוספת לכל אחת מאלפי השורות
+// שמתעדכנות בכל סבב MAC, ולכן עוברים על הטבלה לפי המפתח הראשי, 2,000 שורות בכל פעם, ומשחררים
+// את התהליך בין מנה למנה. המזהים בטבלה לא רציפים (עד 1.5 מיליארד), ולכן כל מנה מתחילה מהמזהה
+// שבו הקודמת נגמרה.
+const MAC_PRUNE_SCAN = 2000;
+async function pruneMacEntries() {
   const db = getDb();
-  for (const [table, sql] of [
-    ['port_changes', 'DELETE FROM port_changes WHERE changed_at < unixepoch() - 14*24*3600'],
-    ['mac_entries',  'DELETE FROM mac_entries WHERE last_seen < unixepoch() - 30*24*3600'],
-  ]) {
-    try { db.prepare(sql).run(); }
-    catch (err) { console.warn(`[Poller] ניקוי ${table} נכשל:`, err.message); }
+  const cutoff = Math.floor(Date.now() / 1000) - 30 * 24 * 3600;
+  const nextHi = db.prepare(`SELECT MAX(id) AS hi FROM
+    (SELECT id FROM mac_entries WHERE id > ? ORDER BY id LIMIT ${MAC_PRUNE_SCAN})`);
+  const del = db.prepare('DELETE FROM mac_entries WHERE id > ? AND id <= ? AND last_seen < ?');
+  let lo = 0, deleted = 0;
+  for (;;) {
+    const hi = nextHi.get(lo)?.hi;
+    if (hi == null) break;
+    deleted += del.run(lo, hi, cutoff).changes;
+    lo = hi;
+    await new Promise(r => setImmediate(r));
   }
+  return deleted;
+}
+
+async function pruneTables() {
+  try { getDb().prepare('DELETE FROM port_changes WHERE changed_at < unixepoch() - 14*24*3600').run(); }
+  catch (err) { console.warn('[Poller] ניקוי port_changes נכשל:', err.message); }
+  try { await pruneMacEntries(); }
+  catch (err) { console.warn('[Poller] ניקוי mac_entries נכשל:', err.message); }
 }
 
 // הפעל polling
 function startPoller() {
   console.log('[Poller] מתחיל polling scheduler');
+
+  // רישום של עצירות התהליך עצמו, ולמה כנראה (ראה services/loopWatch.js)
+  startLoopWatch();
 
   // כל 30 שניות בדוק אילו מכשירים צריך לפולל
   cron.schedule('*/30 * * * * *', runCycle);
@@ -595,7 +618,7 @@ function startPoller() {
   cron.schedule('*/10 * * * *', () => {
     pruneSamples().catch(err => console.warn('[Poller] ניקוי port_samples נכשל:', err.message));
   });
-  cron.schedule('41 0 * * *', pruneTables);
+  cron.schedule('41 0 * * *', () => { pruneTables().catch(() => {}); });
 
   // התראות פורט עמוס שממתינות לטלגרם: עולות רק אם העומס נמשך מספיק זמן (ראה services/telegram.js)
   // באותו סבב: הודעות שלא יצאו קודם (תור השליחה, ראה services/telegram.js) נשלחות שוב
@@ -622,4 +645,4 @@ async function forcePoll(deviceId) {
 }
 
 // runCycle מיוצא כדי לאפשר בדיקה של זיהוי נפילת נתיב בלי להמתין ל-cron
-module.exports = { startPoller, forcePoll, pollDevice, runCycle, pruneTables, pruneSamples };
+module.exports = { startPoller, forcePoll, pollDevice, runCycle, pruneTables, pruneSamples, pruneMacEntries };

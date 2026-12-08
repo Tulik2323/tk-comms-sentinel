@@ -18,6 +18,11 @@
 // מ-60 שניות כשהוא רץ כ-SYSTEM. השומר הסיק "אין תהליך poller" והשאיר את הקפוא פתוח, והמשימה
 // המתוזמנת לא יכלה להפעיל עותק חדש. לכן: כשהחיפוש נכשל, בודקים את מזהה התהליך שה-poller שמר
 // לצד ה-heartbeat (poller_pid), דרך tasklist המהיר.
+//
+// ב-08/12/2026 כל השרת קפא כ-9 דקות (גם מנוע הזיהוי של פרויקט ההקשחה עמד). כשהשרת חזר, ה-poller
+// התעורר וכתב שורה בלוג ב-10:11:30, והשומר, שהתעורר באותו רגע, סגר אותו ב-10:11:31 לפי ה-heartbeat
+// הישן. לכן: לפני שסוגרים poller קיים, ממתינים עד 45 שניות. FastPing כותב heartbeat כל 20 שניות,
+// אז poller חי יחדש אותו בזמן הזה, ואז לא סוגרים אותו.
 const path = require('path');
 const fs   = require('fs');
 const { execFileSync } = require('child_process');
@@ -29,6 +34,8 @@ const { openDbReadOnly, getSetting } = require('./db/database');
 const STALE_SEC          = 300;
 const BOOT_GRACE_SEC     = 600;   // אחרי אתחול שרת: השירותים עדיין עולים
 const MIN_KILL_AGE_SEC   = Number(process.env.TKCS_WD_MIN_KILL_AGE) || 300;   // poller שעלה עכשיו לא נחשב תקוע
+const WAKE_WAIT_SEC      = Number(process.env.TKCS_WD_WAKE_WAIT) || 45;   // זמן לחכות ל-heartbeat לפני סגירה
+const WAKE_FRESH_SEC     = 60;                                              // heartbeat צעיר מזה = ה-poller חי
 const STATE_FILE  = path.join(__dirname, 'logs', 'watchdog-state.json');
 const log = (...a) => console.log(`[${new Date().toLocaleString('en-GB')}] [Watchdog]`, ...a);
 
@@ -92,6 +99,17 @@ function pollerByPid(pid, run = (args) => execFileSync('tasklist.exe', args,
   return { pid, ageSec: STALE_SEC };
 }
 
+// ממתין עד WAKE_WAIT_SEC שה-heartbeat יתחדש. מחזיר את הגיל החדש, או null אם לא התחדש.
+async function waitForBeat(monitorStatus) {
+  const until = Date.now() + WAKE_WAIT_SEC * 1000;
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, 5000));
+    const m = monitorStatus();
+    if (m.heartbeat && m.age_sec <= WAKE_FRESH_SEC) return m.age_sec;
+  }
+  return null;
+}
+
 async function main() {
   openDbReadOnly();
   const { monitorStatus, heartbeatPid, diskStatus, sendSystemAlert } = require('./services/systemHealth');
@@ -115,6 +133,7 @@ async function main() {
 
   if (stale) {
     const snap = systemSnapshot();
+    let woke = false;
     let stuck = snap.procs.filter(p => p.ageSec >= MIN_KILL_AGE_SEC);
     const young = snap.procs.filter(p => p.ageSec < MIN_KILL_AGE_SEC);
     if (!snap.ok) {
@@ -127,16 +146,25 @@ async function main() {
     if (young.length) {
       log(`heartbeat ישן ${m.age_sec} שניות, אבל ה-poller עלה לפני ${young[0].ageSec} שניות — ממתין`);
     } else if (stuck.length) {
-      // קיים אבל לא מעדכן: תקוע. סגירה מאפשרת למשימה המתוזמנת להפעיל עותק חדש תוך דקה.
-      log(`heartbeat ישן ${m.age_sec} שניות, תהליכי poller תקועים: ${stuck.map(p => p.pid).join(', ')} — סוגר`);
-      for (const p of stuck) { try { process.kill(p.pid, 'SIGKILL'); } catch (e) { log(`סגירת ${p.pid} נכשלה: ${e.message}`); } }
+      // קיים אבל לא מעדכן. אולי הוא רק התעורר (השרת כולו קפא): נותנים לו לחדש את ה-heartbeat.
+      const freshAge = await waitForBeat(monitorStatus);
+      if (freshAge !== null) {
+        log(`heartbeat היה ישן ${m.age_sec} שניות, אבל ה-poller (${stuck.map(p => p.pid).join(', ')}) ` +
+            `התעורר וחידש אותו (עכשיו ${freshAge} שניות) — לא סוגר`);
+        stuck = [];
+        woke = true;
+      } else {
+        // תקוע. סגירה מאפשרת למשימה המתוזמנת להפעיל עותק חדש תוך דקה.
+        log(`heartbeat ישן ${m.age_sec} שניות, תהליכי poller תקועים: ${stuck.map(p => p.pid).join(', ')} — סוגר`);
+        for (const p of stuck) { try { process.kill(p.pid, 'SIGKILL'); } catch (e) { log(`סגירת ${p.pid} נכשלה: ${e.message}`); } }
+      }
     } else if (snap.ok) {
       log(`heartbeat ישן ${m.age_sec} שניות ואין תהליך poller (ההפעלה נכשלת)`);
     } else {
       log(`heartbeat ישן ${m.age_sec} שניות, ולא נמצא poller פעיל (גם לפי המזהה השמור)`);
     }
     // poller צעיר: נותנים לו לעלות, בלי התראה. אם תהליך ה-web כבר התריע (מפתח ב-DB), לא שולחים שוב.
-    if (!young.length && !st.downAlertedAt && !(Number(getSetting('monitor_down_alerted_at')) || 0)) {
+    if (!young.length && !woke && !st.downAlertedAt && !(Number(getSetting('monitor_down_alerted_at')) || 0)) {
       sendSystemAlert('הניטור הפסיק לעבוד',
         `תהליך הניטור לא פעיל מאז ${fmt(m.heartbeat)}.\n` +
         `עד שיחזור: המתגים לא נבדקים, לא נשלחות התראות, והנתונים במסך אינם עדכניים.\n` +
@@ -168,4 +196,4 @@ if (require.main === module) {
   main().then(() => process.exit(0)).catch((e) => { log('שגיאה:', e.message); process.exit(1); });
 }
 
-module.exports = { parseTasklistLine, pollerByPid };
+module.exports = { parseTasklistLine, pollerByPid, main };
