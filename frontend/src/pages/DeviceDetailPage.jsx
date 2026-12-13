@@ -738,13 +738,16 @@ export default function DeviceDetailPage() {
                             {e.hostname || '—'}
                           </td>
                           <td style={{ padding: '5px 8px', color: 'var(--text-muted)', whiteSpace: 'nowrap', fontSize: 11 }}>
-                            {e.last_seen ? new Date(e.last_seen * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '—'}
+                            {e.last_seen ? new Date(e.last_seen * 1000).toLocaleString(undefined, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}
                           </td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
+              )}
+              {portEndpoints !== null && portEndpoints.length > 0 && (
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>{t('port_history_note', { days: 21 })}</div>
               )}
             </div>
 

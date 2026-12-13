@@ -317,6 +317,30 @@ async function initDb() {
   try { _sqlDb.exec('CREATE INDEX IF NOT EXISTS idx_mac_devport ON mac_entries(device_id, phys_if_index, mac_address)'); } catch (_) {}
   try { _sqlDb.exec('ALTER TABLE mac_entries ADD COLUMN phys_if_index INTEGER'); } catch (_) {}
 
+  // היסטוריית פורטים: ב-mac_entries יש שורה אחת לכל MAC, והפורט שלה מתעדכן בכל מעבר, כך שהפורט הקודם נשכח.
+  // הטריגר שומר בכל מעבר את השהות האחרונה בפורט הקודם. הנתונים נמחקים אחרי PORT_HISTORY_DAYS (ראה services/portHistory.js).
+  _sqlDb.exec(`
+    CREATE TABLE IF NOT EXISTS port_mac_history (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_id     INTEGER NOT NULL,
+      phys_if_index INTEGER NOT NULL,
+      mac_address   TEXT NOT NULL,
+      ip_address    TEXT,
+      last_seen     INTEGER NOT NULL
+    )
+  `);
+  try { _sqlDb.exec('CREATE INDEX IF NOT EXISTS idx_pmh_port ON port_mac_history(device_id, phys_if_index, last_seen)'); } catch (_) {}
+  try { _sqlDb.exec('CREATE INDEX IF NOT EXISTS idx_pmh_seen ON port_mac_history(last_seen)'); } catch (_) {}
+  _sqlDb.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_mac_port_move
+    AFTER UPDATE OF phys_if_index ON mac_entries
+    WHEN OLD.phys_if_index IS NOT NULL AND OLD.phys_if_index IS NOT NEW.phys_if_index
+    BEGIN
+      INSERT INTO port_mac_history (device_id, phys_if_index, mac_address, ip_address, last_seen)
+      VALUES (OLD.device_id, OLD.phys_if_index, OLD.mac_address, OLD.ip_address, OLD.last_seen);
+    END
+  `);
+
   // שמות VLAN שהמשתמש נותן בדף Inventory. category (אופציונלי) מסווג
   // תחנות שנשארו Unknown אחרי סיווג OUI/hostname.
   _sqlDb.exec(`
@@ -354,6 +378,8 @@ async function initDb() {
       resolved_at INTEGER NOT NULL DEFAULT (unixepoch())
     )
   `);
+  // ה-MAC שנראה לכתובת בזמן התרגום. שורה ישנה בלי MAC מתורגמת מחדש בסבב הרגיל.
+  try { _sqlDb.exec('ALTER TABLE hostname_cache ADD COLUMN mac TEXT'); } catch (_) {}
 
   // היסטוריית תעבורה פר-פורט — שומרים 48 שעות אחורה
   _sqlDb.exec(`

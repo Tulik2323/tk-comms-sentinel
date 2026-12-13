@@ -7,6 +7,7 @@ const { pingSnmp }      = require('../services/snmp');
 const { forcePoll }     = require('../services/poller');
 const { logAudit }      = require('../db/audit');
 const { attachHostnames } = require('../services/hostnames');
+const { PORT_HISTORY_DAYS } = require('../services/portHistory');
 const { PORT_METRICS, DEFAULT_DURATION_MIN, parsePct, parseDuration, savePortThreshold } = require('../services/thresholds');
 const { toCSV }         = require('../services/csv');
 const { isIPv4, cleanText, intInRange, expandRange, expandCIDR } = require('../services/validate');
@@ -191,13 +192,19 @@ router.get('/:id/port-endpoints/:ifIndex', requireAuth, (req, res) => {
   const db      = getDb();
   const devId   = Number(req.params.id);
   const ifIndex = Number(req.params.ifIndex);
+  // MAC שנראה על הפורט בחלון ההיסטוריה: גם מי שנמצא עכשיו עליו (mac_entries), וגם מי שעבר ממנו לפורט אחר
+  const since = Math.floor(Date.now() / 1000) - PORT_HISTORY_DAYS * 86400;
   const rows = db.prepare(`
-    SELECT mac_address, ip_address, last_seen
-    FROM mac_entries
-    WHERE device_id = ? AND phys_if_index = ?
+    SELECT mac_address, ip_address, last_seen FROM (
+      SELECT mac_address, ip_address, last_seen FROM mac_entries
+      WHERE device_id = ? AND phys_if_index = ? AND last_seen > ?
+      UNION ALL
+      SELECT mac_address, ip_address, last_seen FROM port_mac_history
+      WHERE device_id = ? AND phys_if_index = ? AND last_seen > ?
+    )
     ORDER BY last_seen DESC
-    LIMIT 30
-  `).all(devId, ifIndex);
+    LIMIT 50
+  `).all(devId, ifIndex, since, devId, ifIndex, since);
 
   // רשומות bridge-table (פורט קצה) נושאות רק MAC, בלי IP משלהן — ה-IP
   // מגיע מרשומת ARP נפרדת (בדרך כלל מה-gateway/L3), שמזוהה לפי אותו MAC

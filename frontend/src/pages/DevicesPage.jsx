@@ -430,6 +430,7 @@ export default function DevicesPage() {
   const [tempFilter, setTempFilter]   = useState(false);
   const [endpResults, setEndpResults] = useState(null); // תוצאות חיפוש endpoint
   const endpTimer = useRef(null);
+  const searchWrapRef = useRef(null);
   const [pollingIds, setPollingIds] = useState(new Set());
   const [sortDir, setSortDir] = useState('asc');
 
@@ -454,6 +455,20 @@ export default function DevicesPage() {
     const s = searchParams.get('status');
     if (s) setFilter(s);
   }, [searchParams]);
+
+  // רשימת תוצאות החיפוש נסגרת בלחיצה מחוץ לשדה, ב-Escape, או בכפתור ✕ שבכותרתה.
+  // בלי זה היא נשארת פתוחה מעל הטבלה ומסתירה את השורות שמתחתיה.
+  useEffect(() => {
+    if (!endpResults) return;
+    const onDown = (e) => { if (searchWrapRef.current && !searchWrapRef.current.contains(e.target)) setEndpResults(null); };
+    const onKey = (e) => { if (e.key === 'Escape') setEndpResults(null); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [endpResults]);
 
   // פתח Port Watchdog כש-URL כולל ?watchdog=1 (ניווט מדף ההתראות)
   useEffect(() => {
@@ -555,7 +570,7 @@ export default function DevicesPage() {
 
       {/* Filters */}
       <div style={{ display: 'flex', gap: 12, marginBottom: 16, alignItems: 'center' }}>
-        <div style={{ position: 'relative' }}>
+        <div ref={searchWrapRef} style={{ position: 'relative' }}>
           <input
             className="nm-input"
             style={{ maxWidth: 280 }}
@@ -569,9 +584,14 @@ export default function DevicesPage() {
               background: 'var(--bg-card)', border: '1px solid var(--border)',
               borderRadius: 10, boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
               minWidth: 380, maxWidth: 480, marginTop: 4,
+              maxHeight: '60vh', overflowY: 'auto',
             }}>
-              <div style={{ padding: '8px 14px', borderBottom: '1px solid var(--border)', fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
-                🖥️ {t('endpoints_found', { count: endpResults.length })}
+              <div style={{ position: 'sticky', top: 0, zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 14px', borderBottom: '1px solid var(--border)', background: 'var(--bg-card)', fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
+                <span>🖥️ {t('endpoints_found', { count: endpResults.length })}</span>
+                <button onClick={() => setEndpResults(null)} title={t('close_btn')} aria-label={t('close_btn')}
+                  style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 14, lineHeight: 1, color: 'var(--text-muted)', padding: '0 2px' }}>
+                  ✕
+                </button>
               </div>
               {endpResults.map((r, i) => (
                 <Link
@@ -620,12 +640,6 @@ export default function DevicesPage() {
                   </div>
                 </Link>
               ))}
-              <div style={{ padding: '6px 14px', borderTop: '1px solid var(--border)' }}>
-                <button onClick={() => setEndpResults(null)}
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 11, color: 'var(--text-muted)' }}>
-                  {t('close_btn')}
-                </button>
-              </div>
             </div>
           )}
         </div>

@@ -2,6 +2,22 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.2] — 2026-12-13
+
+### Fixed
+- **The port window lost devices that moved to another port.** Each device has one row, and its port changed on every
+  move, so a device that moved disappeared from the old port's list. A move now keeps the last time the device was seen
+  on the old port. The port window lists those devices for 21 days, with the date and time of the last sighting.
+  History starts with this release, so earlier moves are not known.
+- **Device names could be stale.** The name refresh walked the addresses in IP order, so some addresses kept a name
+  for months. The refresh now takes the active addresses oldest first, 150 per 5-minute run, and it resolves an
+  address again as soon as its MAC changes. A name is not shown for a MAC other than the one it was resolved with.
+- **The device search results stayed open over the table.** The list is now limited in height and scrolls. It closes
+  on a click outside the box, on Escape, or on the ✕ button in its header.
+
+### Changed
+- The port window lists up to 50 devices (it used to list 30).
+
 ## [1.18.1] — 2026-12-08
 
 ### Fixed

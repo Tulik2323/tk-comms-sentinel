@@ -152,7 +152,8 @@ function subnetAddresses(db, subnet) {
   const activeFrom = now - ACTIVE_DAYS * 86400;
 
   const hist = new Map(db.prepare(`
-    SELECT h.ip, h.ip_num, h.first_seen, h.last_seen, h.last_mac, h.last_source, h.last_ping_at, c.hostname
+    SELECT h.ip, h.ip_num, h.first_seen, h.last_seen, h.last_mac, h.last_source, h.last_ping_at,
+           CASE WHEN c.mac IS NULL OR h.last_mac IS NULL OR c.mac = h.last_mac THEN c.hostname END AS hostname
     FROM ip_history h
     LEFT JOIN hostname_cache c ON c.ip = h.ip
     WHERE h.ip_num BETWEEN ? AND ?

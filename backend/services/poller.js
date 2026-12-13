@@ -7,6 +7,7 @@ const { saveMetrics, pruneOldMetrics } = require('./history');
 const { checkThresholds, checkDeviceDown, resolveDeviceDown, alertDeviceReboot, maintainAlertEvents, sendAlertEmail, emailAllowed } = require('./alerts');
 const { logAudit } = require('../db/audit');
 const { refreshStaleHostnames } = require('./hostnames');
+const { prunePortHistory } = require('./portHistory');
 const { sendTelegram, flushDelayedPortAlerts, flushTelegramOutbox } = require('./telegram');
 const { noteFailure, noteRecovery, closeOrphanOutage, noteUptime, markPathOutage, pruneUptimeLog } = require('./uptimeLog');
 const { startFastPing, pingReachable } = require('./fastPing');
@@ -599,6 +600,8 @@ async function pruneMacEntries() {
 async function pruneTables() {
   try { getDb().prepare('DELETE FROM port_changes WHERE changed_at < unixepoch() - 14*24*3600').run(); }
   catch (err) { console.warn('[Poller] ניקוי port_changes נכשל:', err.message); }
+  try { prunePortHistory(getDb()); }
+  catch (err) { console.warn('[Poller] ניקוי היסטוריית פורטים נכשל:', err.message); }
   try { await pruneMacEntries(); }
   catch (err) { console.warn('[Poller] ניקוי mac_entries נכשל:', err.message); }
 }
