@@ -491,4 +491,4 @@ function setSetting(key, value) {
   getDb().prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(key, value);
 }
 
-module.exports = { initDb, openDbReadOnly, getDb, getSetting, setSetting };
+module.exports = { initDb, openDbReadOnly, getDb, getSetting, setSetting, getDbPath };

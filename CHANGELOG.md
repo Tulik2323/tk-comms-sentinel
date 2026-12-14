@@ -2,6 +2,15 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.3] — 2026-12-14
+
+### Fixed
+- **The monitoring process froze for minutes at night.** The IP address sync and the device name refresh each read the
+  whole MAC table (about a million rows) on the main thread. While that read waited for the disk, the process could do
+  nothing else, so its heartbeat stopped and the watchdog restarted it. Both reads now run in a separate thread, so the
+  heartbeat, the fast ping and the device polling keep running. A read that takes more than 3 seconds is logged with
+  its duration.
+
 ## [1.18.2] — 2026-12-13
 
 ### Fixed

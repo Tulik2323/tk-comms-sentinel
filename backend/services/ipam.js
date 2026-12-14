@@ -8,6 +8,7 @@
 // כתובת שלא נראתה אף פעם מוצגת כפנויה. כתובת שנראתה, אבל לא בשבוע האחרון, מוצגת כ"הייתה בשימוש".
 const { execFile } = require('child_process');
 const { getDb } = require('../db/database');
+const { queryRows } = require('./dbReader');
 
 const ACTIVE_DAYS      = 7;      // נראתה בתקופה הזו = בשימוש
 const MIN_PREFIX       = 22;     // עד 1,024 כתובות ברשת אחת
@@ -51,13 +52,14 @@ function hostRange(net) {
 // שחרור של התהליך בין מנה למנה (כל כתיבה למסד עוצרת את התהליך, ראה writeInChunks ב-poller.js).
 async function syncFromArp() {
   const db = getDb();
+  // הקריאה הכבדה (כל mac_entries) רצה בחוט נפרד, כדי שלא תעצור את הפולר (ראה dbReader.js).
   // SQLite: עמודה רגילה לצד MAX() נלקחת מהשורה של המקסימום, כלומר ה-MAC האחרון
-  const rows = db.prepare(`
+  const rows = await queryRows(`
     SELECT ip_address AS ip, MIN(last_seen) AS first_seen, MAX(last_seen) AS last_seen, mac_address AS mac
     FROM mac_entries
     WHERE ip_address IS NOT NULL AND ip_address != '' AND last_seen IS NOT NULL
     GROUP BY ip_address
-  `).all();
+  `);
   const upsert = db.prepare(`
     INSERT INTO ip_history (ip, ip_num, first_seen, last_seen, last_mac, last_source)
     VALUES (?, ?, ?, ?, ?, 'arp')

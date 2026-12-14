@@ -6,6 +6,7 @@
 // (MAC אחר), השם הישן לא מוצג, והכתובת מתורגמת מחדש בסבב הבא, בלי לחכות ל-TTL.
 const dns = require('dns');
 const { getDb } = require('../db/database');
+const { queryRows } = require('./dbReader');
 
 const TTL_SEC        = 6 * 3600;   // כמה זמן תוצאה (כולל "לא נמצא") נחשבת טרייה
 const ACTIVE_SEC     = 30 * 86400; // כתובות שנראו בחלון הזה נכללות (כמו השמירה של mac_entries)
@@ -32,22 +33,23 @@ function reverseLookup(ip) {
 //   1. השורה ישנה מ-TTL: שם שאולי לא נכון
 //   2. אין שורה במטמון בכלל: עוד לא מוצג שם, ולכן פחות דחוף
 // בתוך כל דרגה: הישנה ביותר קודם. כך כתובת שחיכתה ימים לא נדחפת מאחורי רשימה מסודרת בכל סבב.
-function pendingIps(db, now) {
+async function pendingIps(now) {
   const since = now - ACTIVE_SEC;
   // SQLite: עמודה רגילה לצד MAX() נלקחת מהשורה של המקסימום, כלומר ה-MAC האחרון שנראה לכתובת
+  // השאילתות רצות בחוט נפרד (ראה dbReader.js), כדי שסריקה של mac_entries לא תעצור את הפולר
   const active = new Map();
-  for (const r of db.prepare(`
+  for (const r of await queryRows(`
     SELECT ip_address AS ip, mac_address AS mac, MAX(last_seen) AS seen
     FROM mac_entries
     WHERE ip_address IS NOT NULL AND ip_address != '' AND last_seen > ?
     GROUP BY ip_address
-  `).all(since)) active.set(r.ip, r.mac);
+  `, [since])) active.set(r.ip, r.mac);
   // כתובות שנמצאו רק בסריקת ping (ip_history) מקבלות שם גם הן, בלי MAC
-  for (const r of db.prepare('SELECT ip FROM ip_history WHERE last_seen > ?').all(since)) {
+  for (const r of await queryRows('SELECT ip FROM ip_history WHERE last_seen > ?', [since])) {
     if (!active.has(r.ip)) active.set(r.ip, null);
   }
 
-  const cache = new Map(db.prepare('SELECT ip, mac, resolved_at FROM hostname_cache').all().map(r => [r.ip, r]));
+  const cache = new Map((await queryRows('SELECT ip, mac, resolved_at FROM hostname_cache')).map(r => [r.ip, r]));
   const todo = [];
   for (const [ip, mac] of active) {
     const c = cache.get(ip);
@@ -63,9 +65,9 @@ function pendingIps(db, now) {
 // מרענן batch של IPים שאין להם תרגום טרי, או ש-MAC שלהם השתנה. נקרא מ-cron תקופתי (services/poller.js)
 // ולא בנתיב הבקשה, כדי שדפי ה-UI תמיד יקראו מהמטמון בלבד ולא ימתינו ל-DNS.
 async function refreshStaleHostnames() {
-  const db = getDb();
-  const todo = pendingIps(db, Math.floor(Date.now() / 1000));
+  const todo = await pendingIps(Math.floor(Date.now() / 1000));
   if (todo.length === 0) return;
+  const db = getDb();
 
   const upsert = db.prepare(`
     INSERT INTO hostname_cache (ip, hostname, mac, resolved_at)
