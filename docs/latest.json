@@ -1,8 +1,8 @@
 ﻿{
-    "sha256":  "a72d1e25a35bb05b7d50b604d00bf6ccaad7d3c8de4e2935009e9aeb0f9407dc",
-    "version":  "1.18.3",
-    "signature":  "ewQyrhsJy_8CRrQSZMJG7faqQ6dCzHzh0cTtcA1kTnZNBUsJN7kcIGHbaOjhYce3Kq_11FmGU2HVC4yoIH4aDw",
+    "sha256":  "422ec3a546604435840f90f17779a5e9abd89636030bc2316bea801f9fde4fa1",
+    "version":  "1.18.4",
+    "signature":  "WZlfU-qyBG2fDVg6v_RXGof53PSDqLAQQG2L_yAFaG_7ek-bfaNCmfDOOObYC9TFcnIKdhM0JIa4FH9r70pxAg",
     "downloadUrl":  "https://github.com/Tulik2323/tk-comms-sentinel/releases/latest/download/TKCommsSentinel-Setup-latest.exe",
-    "date":  "2026-12-14",
+    "date":  "2026-12-15",
     "notes":  "See CHANGELOG for details"
 }
