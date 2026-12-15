@@ -2,6 +2,14 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.4] — 2026-12-15
+
+### Fixed
+- **Deleting old port samples stalled the monitoring process.** Every 10 minutes the process deleted the samples older
+  than 48 hours, 100 rows at a time. With a busy disk each batch took several seconds, and the process could do nothing
+  else meanwhile. The batch size now adjusts to about 200 milliseconds per batch, and a run is skipped while the
+  previous one is still going.
+
 ## [1.18.3] — 2026-12-14
 
 ### Fixed

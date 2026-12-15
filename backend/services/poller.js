@@ -563,14 +563,36 @@ async function runCycle() {
 // מחיקת רשומות ישנות. עד 1.15.7 רצה בכל poll של כל מכשיר וסרקה בכל פעם את כל הטבלה
 // (כ-3 מיליון דגימות, מיליון כתובות MAC), והתהליך עמד בזמן הזה.
 //
-// דגימות הפורטים (כ-60 אלף בשעה) נמחקות כל 10 דקות, במנות קטנות בעזרת האינדקס על ts:
-// כל שורה יושבת גם באינדקס לפי מכשיר ופורט, ולכן מחיקה יקרה: מנה של 5,000 לקחה 2.5 שניות,
-// ומנה של 200 עד 2 שניות כשהדיסק עמוס. לכן 100 בכל מנה.
-const PRUNE_CHUNK = 100;
+// דגימות הפורטים (כ-60 אלף בשעה) נמחקות כל 10 דקות, במנות בעזרת האינדקס על ts.
+// כל שורה יושבת גם באינדקס לפי מכשיר ופורט, ולכן כל מחיקה היא קריאות דיסק אקראיות: כשהדיסק עמוס
+// מנה של 100 שורות לקחה 3 עד 6 שניות, והתהליך עמד בכל מנה (ב-14/12 בלילה: מנות איטיות כל 10 דקות).
+// לכן גודל המנה מתכוונן: כל מנה שואפת לכ-200 מילישניות. מנה איטית מקטינה את הבאה, ומנה מהירה
+// מגדילה, בין 10 ל-500 שורות. בין מנה למנה התהליך מתפנה לטיימרים (ping מהיר, heartbeat).
+// ריצה אחת בכל רגע: הפעלה נוספת של המשימה המתוזמנת בזמן שהקודמת עוד רצה מדולגת.
+const PRUNE_TARGET_MS = 200;
+const PRUNE_MIN_ROWS = 10;
+const PRUNE_MAX_ROWS = 500;
+let _pruningSamples = false;
 async function pruneSamples() {
-  const del = getDb().prepare(`DELETE FROM port_samples WHERE rowid IN
-    (SELECT rowid FROM port_samples WHERE ts < unixepoch() - 48*3600 LIMIT ${PRUNE_CHUNK})`);
-  while (del.run().changes > 0) await new Promise(r => setImmediate(r));
+  if (_pruningSamples) return;
+  _pruningSamples = true;
+  try {
+    const del = getDb().prepare(`DELETE FROM port_samples WHERE rowid IN
+      (SELECT rowid FROM port_samples WHERE ts < unixepoch() - 48*3600 LIMIT ?)`);
+    let size = 100;
+    for (;;) {
+      const t0 = Date.now();
+      const changes = del.run(size).changes;
+      if (changes === 0) break;
+      const ms = Math.max(Date.now() - t0, 1);
+      // שינוי לכל היותר פי 2 בכל מנה, כדי שמנה מהירה במיוחד לא תגדיל מדי את הבאה
+      const want = Math.round(size * PRUNE_TARGET_MS / ms);
+      size = Math.min(PRUNE_MAX_ROWS, Math.max(PRUNE_MIN_ROWS, Math.min(size * 2, Math.max(Math.floor(size / 2), want))));
+      await new Promise(r => setImmediate(r));
+    }
+  } finally {
+    _pruningSamples = false;
+  }
 }
 
 // שינויי פורטים (14 יום) וכתובות MAC (30 יום): פעם ביום מספיק.
