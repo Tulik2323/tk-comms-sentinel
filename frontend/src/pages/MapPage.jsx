@@ -7,6 +7,7 @@ import StatusDot from '../components/ui/StatusDot';
 import { formatBps } from '../lib/api';
 import api from '../lib/api';
 import { deviceLabel } from '../lib/deviceLabel';
+import { useTopology } from '../hooks/useTopology';
 
 export default function MapPage() {
   const { t }        = useTranslation();
@@ -21,6 +22,8 @@ export default function MapPage() {
   const [tooltip,    setTooltip]    = useState(null); // { device, x, y }
   const [editMode,   setEditMode]   = useState(false);
   const mapRef       = useRef(null);
+  // הקשרים מ-LLDP, אותם נתונים כמו בטופולוגיה (נטען כל דקה)
+  const { graph }    = useTopology(60);
 
   // טען מכשירים, מיקומים, ובדוק תמונה
   useEffect(() => {
@@ -93,6 +96,10 @@ export default function MapPage() {
     setPositions(prev => prev.filter(p => p.id !== deviceId));
   }
 
+  // קו מוצג רק כשגם שני המתגים שלו על המפה. הצבע והעובי כמו בטופולוגיה (לפי העומס)
+  const placed = new Map(positions.map(p => [p.id, p]));
+  const lines  = (graph.edges || []).filter(e => placed.has(e.from) && placed.has(e.to));
+
   return (
     <div style={{ padding: 24, height: 'calc(100vh - 48px)', display: 'flex', flexDirection: 'column' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
@@ -138,6 +145,26 @@ export default function MapPage() {
           onMouseUp={onMouseUp}
           onMouseLeave={onMouseUp}
         >
+          {/* קווים בין מתגים מחוברים, מתחת לתיבות המכשירים */}
+          <svg style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+            {lines.map(e => {
+              const a = placed.get(e.from);
+              const b = placed.get(e.to);
+              return (
+                <line
+                  key={e.id}
+                  x1={`${a.map_x}%`} y1={`${a.map_y}%`}
+                  x2={`${b.map_x}%`} y2={`${b.map_y}%`}
+                  stroke={e.color?.color || '#22c55e'}
+                  strokeWidth={(e.width || 1) + 1}
+                  strokeOpacity={0.85}
+                >
+                  <title>{formatBps(e.bps || 0)}</title>
+                </line>
+              );
+            })}
+          </svg>
+
           {!hasImage && (
             <div style={{
               position: 'absolute', inset: 0,

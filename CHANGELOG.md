@@ -2,6 +2,13 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.6] — 2026-12-25
+
+### Added
+- **The network map draws the links between switches.** When two switches are on the map and LLDP shows a link
+  between them, a line joins them. Its colour and thickness follow the load, as on the topology screen. A link is
+  drawn only when both ends are on the map.
+
 ## [1.18.5] — 2026-12-25
 
 ### Fixed
