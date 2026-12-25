@@ -17,14 +17,31 @@ function getTopologyGraph({ includeStubs = false } = {}) {
   const links = db.prepare(`
     SELECT l.local_device_id, l.local_port_index,
            l.remote_chassis_id, l.remote_port_id, l.remote_sys_name,
+           p.if_name AS local_port_name,
            d_remote.id AS remote_device_id
     FROM lldp_links l
+    LEFT JOIN ports p ON p.device_id = l.local_device_id AND p.if_index = l.local_port_index
     LEFT JOIN devices d_remote ON (
       d_remote.sys_name = l.remote_sys_name
       OR d_remote.ip = l.remote_sys_name
     )
     WHERE l.last_seen > unixepoch() - 86400
   `).all();
+
+  // באילו יחידות של מחסנית יושב כל קשר (לשם כך המפה יכולה להציג מתג אחד בשני חדרים).
+  // נאסף משני הצדדים: הפורט המקומי אצל המדווח, ומזהה הפורט של השכן.
+  const pairMembers = new Map(); // 'a-b' -> { [deviceId]: Set(member) }
+  for (const link of links) {
+    const toId = link.remote_device_id;
+    if (!toId || toId === link.local_device_id) continue;
+    const key = [String(link.local_device_id), String(toId)].sort().join('-');
+    const entry = pairMembers.get(key) || {};
+    for (const [id, portName] of [[link.local_device_id, link.local_port_name], [toId, link.remote_port_id]]) {
+      const member = portMember(portName);
+      if (member != null) (entry[id] ||= new Set()).add(member);
+    }
+    pairMembers.set(key, entry);
+  }
 
   // metrics נוכחיות לצביעת הצמתים
   const latestMetrics = db.prepare(`
@@ -65,12 +82,17 @@ function getTopologyGraph({ includeStubs = false } = {}) {
     const connCount     = deviceEdgeCount[d.id] || 0;
     const isConcentrator = connCount >= 2;
 
-    const label = (d.name || d.sys_name || d.ip) +
+    const name  = d.name || d.sys_name || d.ip;
+    const label = name +
+                  (name !== d.ip ? `\n${d.ip}` : '') +
                   (isConcentrator ? '\n(ריכוז)' : '');
 
     return {
       id:              d.id,
       label,
+      name,
+      ip:              d.ip,
+      sys_name:        d.sys_name || '',
       title:           `${d.ip}\n${d.sys_descr || ''}`,
       color:           { background: color, border: isConcentrator ? '#facc15' : color },
       borderWidth:     isConcentrator ? 3 : 2,
@@ -138,10 +160,13 @@ function getTopologyGraph({ includeStubs = false } = {}) {
       edgeColor = '#6b7280';
     }
 
+    const members = pairMembers.get(edgeKey) || {};
     edges.push({
       id:     `${fromId}-${toId}`,
       from:   fromId,
       to:     toId,
+      fromMembers: [...(members[fromId] || [])].sort((x, y) => x - y),
+      toMembers:   [...(members[toId]   || [])].sort((x, y) => x - y),
       color:  { color: edgeColor, hover: '#ffffff' },
       width,
       title:  formatBps(totalBps),
@@ -154,6 +179,13 @@ function getTopologyGraph({ includeStubs = false } = {}) {
   if (includeStubs) nodes.push(...stubNodes.values());
 
   return { nodes, edges };
+}
+
+// עזר: מספר היחידה במחסנית לפי שם הפורט. "Ten-GigabitEthernet2/0/0/5" הוא יחידה 2, "1/1" הוא יחידה 1.
+// מזהה מספרי בלי לוכסן (כמו "26") לא אומר כלום על היחידה.
+function portMember(name) {
+  const m = /(\d+)(?:\/[A-Za-z]?\d+){1,3}$/.exec(String(name || '').trim());
+  return m ? Number(m[1]) : null;
 }
 
 // עזר: מהירות מקסימלית של מכשיר
@@ -174,4 +206,4 @@ function formatBps(bps) {
   return `${Math.round(bps)} bps`;
 }
 
-module.exports = { getTopologyGraph };
+module.exports = { getTopologyGraph, portMember };

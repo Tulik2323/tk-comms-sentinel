@@ -72,27 +72,41 @@ router.delete('/image', requireAdmin, (req, res) => {
 router.get('/positions', requireAuth, (req, res) => {
   const db      = getDb();
   const devices = db.prepare(`
-    SELECT id, name, ip, status, sys_name, map_x, map_y
+    SELECT id, name, ip, status, sys_name, stack_members, map_x, map_y, map_x2, map_y2
     FROM devices
     WHERE map_x IS NOT NULL AND map_y IS NOT NULL
   `).all();
   res.json(devices);
 });
 
-// שמור מיקום מכשיר על המפה
+// שמור מיקום מכשיר על המפה. שתי הערכים ריקים (null) מסירים אותו; הסרת הנקודה הראשונה מסירה גם את השנייה.
 router.put('/positions/:deviceId', requireAdmin, (req, res) => {
-  const db         = getDb();
-  const { map_x, map_y } = req.body;
+  const db   = getDb();
+  const body = req.body || {};
+  const set  = {};
 
-  if (map_x == null || map_y == null) {
-    return res.status(400).json({ error: 'map_x ו-map_y נדרשים' });
-  }
-  if (!Number.isFinite(Number(map_x)) || !Number.isFinite(Number(map_y))) {
-    return res.status(400).json({ error: 'map_x ו-map_y חייבים להיות מספרים' });
+  for (const [kx, ky] of [['map_x', 'map_y'], ['map_x2', 'map_y2']]) {
+    if (body[kx] === undefined && body[ky] === undefined) continue;
+    if (body[kx] === null && body[ky] === null) {
+      set[kx] = null;
+      set[ky] = null;
+      if (kx === 'map_x') { set.map_x2 = null; set.map_y2 = null; }
+      continue;
+    }
+    const x = Number(body[kx]);
+    const y = Number(body[ky]);
+    if (body[kx] == null || body[ky] == null || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return res.status(400).json({ error: `${kx} ו-${ky} חייבים להיות מספרים` });
+    }
+    set[kx] = x;
+    set[ky] = y;
   }
 
-  const result = db.prepare('UPDATE devices SET map_x = ?, map_y = ? WHERE id = ?')
-    .run(Number(map_x), Number(map_y), req.params.deviceId);
+  const columns = Object.keys(set); // שמות קבועים מהרשימה למעלה, לא מהבקשה
+  if (!columns.length) return res.status(400).json({ error: 'map_x ו-map_y נדרשים' });
+
+  const result = db.prepare(`UPDATE devices SET ${columns.map(c => `${c} = ?`).join(', ')} WHERE id = ?`)
+    .run(...columns.map(c => set[c]), req.params.deviceId);
 
   if (result.changes === 0) return res.status(404).json({ error: 'מכשיר לא נמצא' });
   res.json({ ok: true });

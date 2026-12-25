@@ -1,6 +1,6 @@
 // TopologyPage — תרשים טופולוגיה עם vis-network
 // קווים אדומים/כתומים/ירוקים לפי bandwidth, צמתים מהבהבים כש-DOWN
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Network, DataSet } from 'vis-network/standalone';
@@ -15,12 +15,46 @@ export default function TopologyPage() {
   const [showStubs, setShowStubs] = useState(false);
   const { graph, loading, refetch } = useTopology(60, { includeStubs: showStubs });
   const [selected, setSelected] = useState(null);
+  const [query, setQuery]       = useState('');
+  const selectedRef             = useRef(null);   // נשמר בין הרענונים, כדי שהצומת שנבחר לא יאבד כל דקה
+
+  // חיפוש לפי שם, sysName או כתובת IP
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return graph.nodes
+      .filter(n => [n.name, n.sys_name, n.ip, n.label].some(v => String(v || '').toLowerCase().includes(q)))
+      .slice(0, 12);
+  }, [graph, query]);
+
+  // מעבר לצומת: בחירה, מרכוז והגדלה
+  function goTo(node) {
+    const network = networkRef.current;
+    if (!network) return;
+    selectedRef.current = node.id;
+    network.selectNodes([node.id]);
+    setSelected(node);
+    setQuery('');
+    // חלון הפרטים מקטין את אזור הגרף, לכן ממרכזים רק אחרי שהמסך התעדכן
+    setTimeout(() => {
+      if (networkRef.current !== network) return;
+      network.setSize('100%', '100%');
+      network.redraw();
+      network.focus(node.id, { scale: 1.2, animation: { duration: 500 } });
+    }, 80);
+  }
 
   useEffect(() => {
     if (!containerRef.current) return;
 
-    const nodes = new DataSet(graph.nodes);
-    const edges = new DataSet(graph.edges);
+    // צומת שנבחר שומר על הצבע שלו ומקבל מסגרת לבנה.
+    // בלי זה הוא נצבע בתכלת והשם וכתובת ה-IP (בלבן) לא קריאים.
+    const nodes = new DataSet(graph.nodes.map(n => {
+      const chosen = { background: n.color?.background, border: '#ffffff' };
+      return { ...n, color: { ...n.color, highlight: chosen, hover: chosen } };
+    }));
+    // קווים של צומת נבחר שומרים על צבע העומס (הם רק מתעבים)
+    const edges = new DataSet(graph.edges.map(e => ({ ...e, color: { ...e.color, highlight: e.color?.color } })));
 
     const options = {
       nodes: {
@@ -78,11 +112,21 @@ export default function TopologyPage() {
       if (params.nodes.length > 0) {
         const nodeId = params.nodes[0];
         const node   = graph.nodes.find(n => n.id === nodeId);
+        selectedRef.current = nodeId;
         setSelected(node);
       }
     });
 
-    network.on('deselectNode', () => setSelected(null));
+    network.on('deselectNode', () => { selectedRef.current = null; setSelected(null); });
+
+    // אחרי רענון: חוזרים לצומת שנבחר, עם הנתונים המעודכנים שלו
+    network.once('stabilizationIterationsDone', () => {
+      const node = graph.nodes.find(n => n.id === selectedRef.current);
+      if (!node) return;
+      network.selectNodes([node.id]);
+      network.focus(node.id, { scale: 1.2 });
+      setSelected(node);
+    });
 
     return () => {
       network.destroy();
@@ -95,6 +139,45 @@ export default function TopologyPage() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
         <h1 style={{ margin: 0, fontSize: 22 }}>🕸️ {t('topology_title')}</h1>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          {/* Search */}
+          <div style={{ position: 'relative' }}>
+            <input
+              className="nm-input"
+              type="search"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && matches.length) goTo(matches[0]);
+                if (e.key === 'Escape') setQuery('');
+              }}
+              placeholder={t('topology_search')}
+              aria-label={t('topology_search')}
+              style={{ width: 240 }}
+            />
+            {query.trim() && (
+              <div style={{
+                position: 'absolute', top: '100%', insetInlineStart: 0, width: 280, zIndex: 20, marginTop: 4,
+                background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 8,
+                boxShadow: '0 8px 24px rgba(0,0,0,0.4)', maxHeight: 360, overflowY: 'auto',
+              }}>
+                {matches.length === 0 && <div style={{ padding: 10, fontSize: 12, color: 'var(--text-muted)' }}>{t('topology_no_match')}</div>}
+                {matches.map(n => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => goTo(n)}
+                    style={{
+                      display: 'flex', justifyContent: 'space-between', gap: 8, width: '100%', padding: '8px 10px',
+                      background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-primary)', fontSize: 12,
+                    }}
+                  >
+                    <span>{n.name || n.label}</span>
+                    <span style={{ color: 'var(--text-muted)', fontFamily: 'monospace' }}>{n.ip}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           {/* Legend */}
           <div style={{ display: 'flex', gap: 12, fontSize: 12 }}>
             {[

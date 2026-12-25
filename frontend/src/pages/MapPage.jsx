@@ -3,21 +3,21 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../hooks/useAuth';
-import StatusDot from '../components/ui/StatusDot';
 import { formatBps } from '../lib/api';
 import api from '../lib/api';
 import { deviceLabel } from '../lib/deviceLabel';
+import { buildMapLines } from '../lib/mapLines';
 import { useTopology } from '../hooks/useTopology';
 
 // זום 1 = כל התמונה נכנסת למסך. המרכז (cx, cy) והמיקומים של המתגים נשמרים באחוזים מהתמונה,
 // כך שהם לא תלויים בגודל החלון.
-const MIN_ZOOM      = 1;
-const MAX_ZOOM      = 8;
-const FOCUS_MAX     = 4;    // "התמקד במתגים" לא מגדיל יותר מזה
-const IP_FROM_ZOOM  = 2;    // מכאן מוצגת גם כתובת ה-IP על המתג
-const VIEW_KEY      = 'tkcs.map.view';
-const STATUS_BORDER = { up: '#22c55e', down: '#ef4444' };
-const LEGEND        = [['#22c55e', 'map_link_ok'], ['#f97316', 'map_link_busy'], ['#ef4444', 'map_link_heavy']];
+const MIN_ZOOM  = 1;
+const MAX_ZOOM  = 8;
+const FOCUS_MAX = 4;    // "התמקד במתגים" לא מגדיל יותר מזה
+const VIEW_KEY  = 'tkcs.map.view';
+const NAMES_KEY = 'tkcs.map.names';
+const STATUS_COLOR = { up: '#16a34a', down: '#dc2626' };
+const LEGEND    = [['#22c55e', 'map_link_ok'], ['#f97316', 'map_link_busy'], ['#ef4444', 'map_link_heavy']];
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -42,6 +42,18 @@ function loadView() {
   return { zoom: 1, cx: 50, cy: 50 };
 }
 
+function loadNames() {
+  try { return localStorage.getItem(NAMES_KEY) === '1'; } catch { return false; }
+}
+
+// מתג מפוצל (map_x2) מוצג בשתי נקודות: אחת ליחידה 1 ואחת לשאר היחידות
+function pointsOf(device) {
+  const split = device.map_x2 != null && device.map_y2 != null;
+  const first = { key: String(device.id), device, unit: split ? 1 : null, fx: 'map_x', fy: 'map_y', map_x: device.map_x, map_y: device.map_y };
+  if (!split) return [first];
+  return [first, { key: `${device.id}:2`, device, unit: 2, fx: 'map_x2', fy: 'map_y2', map_x: device.map_x2, map_y: device.map_y2 }];
+}
+
 export default function MapPage() {
   const { t }        = useTranslation();
   const { user }     = useAuth();
@@ -52,9 +64,11 @@ export default function MapPage() {
   const [natural,    setNatural]    = useState(null);      // גודל התמונה המקורי
   const [box,        setBox]        = useState(null);      // גודל אזור המפה
   const [view,       setView]       = useState(loadView);
+  const [showNames,  setShowNames]  = useState(loadNames);
   const [positions,  setPositions]  = useState([]);
   const [devices,    setDevices]    = useState([]);
-  const [tooltip,    setTooltip]    = useState(null);      // { device, x, y }
+  const [active,     setActive]     = useState(null);      // מזהה הנקודה שהעכבר או המקלדת עליה
+  const [tooltip,    setTooltip]    = useState(null);      // { key, x, y }
   const [editMode,   setEditMode]   = useState(false);
   const [grabbing,   setGrabbing]   = useState(false);
   const mapRef       = useRef(null);
@@ -96,6 +110,10 @@ export default function MapPage() {
   useEffect(() => {
     try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch { /* אחסון חסום */ }
   }, [view]);
+
+  useEffect(() => {
+    try { localStorage.setItem(NAMES_KEY, showNames ? '1' : '0'); } catch { /* אחסון חסום */ }
+  }, [showNames]);
 
   // גודל התמונה בזום 1. בלי תמונה, כל השטח.
   let base = null;
@@ -153,12 +171,15 @@ export default function MapPage() {
     return () => el.removeEventListener('wheel', onWheel);
   }, [zoomAt]);
 
+  const points = positions.flatMap(pointsOf);
+  const pointByKey = new Map(points.map(p => [p.key, p]));
+
   const fitAll = () => updateView(() => ({ zoom: 1, cx: 50, cy: 50 }));
 
   function focusSwitches() {
-    if (!base || positions.length === 0) return;
-    const xs = positions.map(p => p.map_x);
-    const ys = positions.map(p => p.map_y);
+    if (!base || points.length === 0) return;
+    const xs = points.map(p => p.map_x);
+    const ys = points.map(p => p.map_y);
     const spanX = ((Math.max(...xs) - Math.min(...xs)) / 100) * base.w;
     const spanY = ((Math.max(...ys) - Math.min(...ys)) / 100) * base.h;
     const zoom  = clamp(Math.min(spanX ? (box.w * 0.7) / spanX : Infinity, spanY ? (box.h * 0.7) / spanY : Infinity),
@@ -177,8 +198,8 @@ export default function MapPage() {
     loadImage(true);
   }
 
-  const movePosition = (id, pos) => setPositions(prev => prev.map(p => p.id === id ? { ...p, ...pos } : p));
-  const savePosition = (id, pos) => api.put(`/map/positions/${id}`, pos).catch(console.error);
+  const patchDevice = (id, patch) => setPositions(prev => prev.map(p => p.id === id ? { ...p, ...patch } : p));
+  const save = (id, body) => api.put(`/map/positions/${id}`, body).catch(console.error);
 
   // גרירה של הרקע מזיזה את המפה
   function startPan(e) {
@@ -186,15 +207,18 @@ export default function MapPage() {
     drag.current = { type: 'pan', x: e.clientX, y: e.clientY, cx: shown.cx, cy: shown.cy };
     e.currentTarget.setPointerCapture(e.pointerId);
     setGrabbing(true);
+    setActive(null);
+    setTooltip(null);
   }
 
-  // במצב עריכה גרירה של מתג מזיזה את המתג
-  function startMarker(e, device) {
+  // במצב עריכה גרירה של נקודה מזיזה את המתג
+  function startMarker(e, point) {
     e.stopPropagation();
     if (e.button !== 0 || !editMode || !isAdmin) return;
     e.preventDefault();
     setTooltip(null);
-    drag.current = { type: 'marker', id: device.id, moved: null };
+    setActive(point.key);
+    drag.current = { type: 'marker', point, moved: null };
     mapRef.current.setPointerCapture(e.pointerId);
     setGrabbing(true);
   }
@@ -211,10 +235,10 @@ export default function MapPage() {
     const el = mapRef.current;
     const r  = el.getBoundingClientRect();
     d.moved = {
-      map_x: clamp(((e.clientX - r.left - el.clientLeft - rect.left) / rect.w) * 100, 0, 100),
-      map_y: clamp(((e.clientY - r.top - el.clientTop - rect.top) / rect.h) * 100, 0, 100),
+      [d.point.fx]: clamp(((e.clientX - r.left - el.clientLeft - rect.left) / rect.w) * 100, 0, 100),
+      [d.point.fy]: clamp(((e.clientY - r.top - el.clientTop - rect.top) / rect.h) * 100, 0, 100),
     };
-    movePosition(d.id, d.moved);
+    patchDevice(d.point.device.id, d.moved);
   }
 
   function endDrag() {
@@ -222,20 +246,20 @@ export default function MapPage() {
     if (!d) return;
     drag.current = null;
     setGrabbing(false);
-    if (d.type === 'marker' && d.moved) savePosition(d.id, d.moved);
+    if (d.type === 'marker' && d.moved) save(d.point.device.id, d.moved);
   }
 
-  // מקלדת במצב עריכה: חצים מזיזים מתג (Shift = צעד גדול)
-  function onMarkerKey(e, device) {
+  // מקלדת במצב עריכה: חצים מזיזים נקודה (Shift = צעד גדול)
+  function onMarkerKey(e, point) {
     const step  = e.shiftKey ? 2 : 0.5;
     const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
     if (!delta || !editMode || !isAdmin) return;
     e.preventDefault();
     e.stopPropagation();
-    const pos = { map_x: clamp(device.map_x + delta[0], 0, 100), map_y: clamp(device.map_y + delta[1], 0, 100) };
-    movePosition(device.id, pos);
-    clearTimeout(saveTimers.current[device.id]);
-    saveTimers.current[device.id] = setTimeout(() => savePosition(device.id, pos), 500);
+    const patch = { [point.fx]: clamp(point.map_x + delta[0], 0, 100), [point.fy]: clamp(point.map_y + delta[1], 0, 100) };
+    patchDevice(point.device.id, patch);
+    clearTimeout(saveTimers.current[point.key]);
+    saveTimers.current[point.key] = setTimeout(() => save(point.device.id, patch), 500);
   }
 
   // מקלדת על המפה עצמה: + ו- לזום, 0 להתאמה, חצים להזזה
@@ -252,27 +276,52 @@ export default function MapPage() {
 
   // מכשירים שעדיין אין להם מיקום
   const unplaced = devices.filter(d => !positions.find(p => p.id === d.id));
+  // מתגי מחסנית על המפה: אפשר להציג אותם בשתי נקודות (למשל שני חדרים)
+  const stacks = positions.filter(p => p.stack_members >= 2);
 
   // הוסף מכשיר למפה, במרכז האזור שרואים עכשיו
   async function placeDevice(device) {
     const pos = { map_x: shown?.cx ?? 50, map_y: shown?.cy ?? 50 };
     await api.put(`/map/positions/${device.id}`, pos);
-    setPositions(prev => [...prev, { ...device, ...pos }]);
+    setPositions(prev => [...prev, { ...device, ...pos, map_x2: null, map_y2: null }]);
   }
 
   // הסר מכשיר מהמפה
   async function removeFromMap(deviceId) {
     await api.put(`/map/positions/${deviceId}`, { map_x: null, map_y: null });
     setPositions(prev => prev.filter(p => p.id !== deviceId));
+    setActive(null);
   }
 
-  function showTooltip(device, x, y) {
-    if (!drag.current) setTooltip({ device: devices.find(d => d.id === device.id) || device, x, y });
+  async function toggleSplit(device) {
+    const split = device.map_x2 == null
+      ? { map_x2: clamp(device.map_x + 3, 0, 100), map_y2: device.map_y }
+      : { map_x2: null, map_y2: null };
+    await api.put(`/map/positions/${device.id}`, split);
+    patchDevice(device.id, split);
+    setActive(null);
   }
 
-  // קו מוצג רק כשגם שני המתגים שלו על המפה. הצבע והעובי כמו בטופולוגיה (לפי העומס)
-  const placed = new Map(positions.map(p => [p.id, p]));
-  const lines  = (graph.edges || []).filter(e => placed.has(e.from) && placed.has(e.to));
+  function showPoint(point, x, y) {
+    if (drag.current) return;
+    setActive(point.key);
+    setTooltip({ key: point.key, x, y });
+  }
+
+  function hidePoint() {
+    setTooltip(null);
+    if (!editMode) setActive(null);   // במצב עריכה הנקודה נשארת פעילה כדי שאפשר יהיה ללחוץ על ה-×
+  }
+
+  const nameOf = (id) => deviceLabel(devices.find(d => d.id === id) || positions.find(p => p.id === id)) || String(id);
+  const lines = buildMapLines(graph.edges || [], positions);
+  const activeDevice = active ? pointByKey.get(active)?.device.id : null;
+  const hasIndirect = lines.some(l => l.via);
+  const tip = tooltip && pointByKey.get(tooltip.key);
+  const tipData = tip && (devices.find(d => d.id === tip.device.id) || tip.device);
+
+  const toolButton = { color: '#fff' };
+  const panel = { background: 'rgba(15, 23, 42, 0.92)', border: '1px solid #334155' };
 
   return (
     <div style={{ padding: 24, height: 'calc(100vh - 48px)', display: 'flex', flexDirection: 'column' }}>
@@ -282,7 +331,7 @@ export default function MapPage() {
           {isAdmin && (
             <>
               <button
-                onClick={() => setEditMode(m => !m)}
+                onClick={() => { setEditMode(m => !m); setActive(null); }}
                 className={`nm-btn ${editMode ? 'nm-btn-primary' : 'nm-btn-ghost'}`}
               >
                 {editMode ? `✅ ${t('edit_mode')}` : `✏️ ${t('edit_btn')}`}
@@ -339,19 +388,30 @@ export default function MapPage() {
             />
           )}
 
-          {/* קווים בין מתגים מחוברים, מתחת לתיבות. קו כהה מתחת לצבע, כדי שייראה גם על תמונה בהירה */}
+          {/* קווים בין מתגים. קו כהה מתחת לצבע, כדי שייראה גם על תמונה בהירה */}
           {rect && (
             <svg style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
-              {lines.map(e => {
-                const a = toScreen(placed.get(e.from));
-                const b = toScreen(placed.get(e.to));
-                const width = (e.width || 1) + 2;
+              {lines.map(line => {
+                const from = pointByKey.get(line.a);
+                const to   = pointByKey.get(line.b);
+                if (!from || !to) return null;
+                const a = toScreen(from);
+                const b = toScreen(to);
+                const dim   = activeDevice != null && !line.ids.includes(activeDevice);
+                const width = line.stack ? 2 : (line.width || 1) + 1;
+                const color = line.stack ? '#e2e8f0' : (line.color || '#22c55e');
+                const dash  = line.stack ? '2 5' : line.via ? '8 6' : undefined;
                 return (
-                  <g key={e.id}>
-                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0f172a" strokeOpacity={0.75} strokeWidth={width + 3} strokeLinecap="round" />
-                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={e.color?.color || '#22c55e'} strokeWidth={width} strokeLinecap="round" style={{ pointerEvents: 'stroke' }}>
-                      <title>{formatBps(e.bps || 0)}</title>
-                    </line>
+                  <g key={line.key} opacity={dim ? 0.15 : 1}>
+                    <title>
+                      {line.stack ? t('map_stack_link')
+                        : line.via ? `${t('map_via')}: ${line.via.map(nameOf).join(' ← ')}`
+                        : formatBps(line.bps || 0)}
+                    </title>
+                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0f172a" strokeOpacity={0.75} strokeWidth={width + 2.5} strokeDasharray={dash} strokeLinecap="round" />
+                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={color} strokeWidth={width} strokeDasharray={dash} strokeLinecap="round" />
+                    {/* אזור ריחוף רחב, כדי שיהיה קל לעמוד על קו דק */}
+                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="transparent" strokeWidth={12} style={{ pointerEvents: 'stroke' }} />
                   </g>
                 );
               })}
@@ -372,78 +432,72 @@ export default function MapPage() {
             </div>
           )}
 
-          {/* Device markers: תגית קטנה בגודל קבוע, לא משנה מה הזום */}
-          {rect && positions.map(device => {
-            const at   = toScreen(device);
-            const down = device.status === 'down';
-            const name = deviceLabel(device);
+          {/* נקודה לכל מתג, בגודל קבוע. הפרטים מוצגים במעבר עכבר */}
+          {rect && points.map(point => {
+            const { device, unit } = point;
+            const at    = toScreen(point);
+            const down  = device.status === 'down';
+            const name  = deviceLabel(device);
+            const full  = unit ? `${name} · ${t('map_unit')} ${unit}` : name;
+            const size  = down || unit ? 18 : 14;
+            const isOn  = active === point.key;
             return (
               <div
-                key={device.id}
+                key={point.key}
+                onPointerLeave={hidePoint}
                 style={{
                   position:  'absolute',
                   left:      at.x,
                   top:       at.y,
                   transform: 'translate(-50%, -50%)',
-                  zIndex:    down ? 3 : 2,
+                  zIndex:    isOn ? 4 : down ? 3 : 2,
                 }}
               >
                 <button
                   type="button"
-                  aria-label={`${name}, ${device.ip}${down ? `, ${t('map_marker_down')}` : ''}`}
-                  onPointerDown={e => startMarker(e, device)}
+                  aria-label={`${full}, ${device.ip}${down ? `, ${t('map_marker_down')}` : ''}`}
+                  onPointerDown={e => startMarker(e, point)}
+                  onPointerEnter={e => showPoint(point, e.clientX, e.clientY)}
                   onClick={() => !editMode && navigate(`/devices/${device.id}`)}
-                  onKeyDown={e => onMarkerKey(e, device)}
-                  onMouseEnter={e => showTooltip(device, e.clientX, e.clientY)}
-                  onMouseLeave={() => setTooltip(null)}
-                  onFocus={e => { const r = e.currentTarget.getBoundingClientRect(); showTooltip(device, r.right, r.top + 40); }}
-                  onBlur={() => setTooltip(null)}
+                  onKeyDown={e => onMarkerKey(e, point)}
+                  onFocus={e => { const r = e.currentTarget.getBoundingClientRect(); showPoint(point, r.right, r.top + 30); }}
+                  onBlur={hidePoint}
                   style={{
-                    display:      'flex',
-                    alignItems:   'center',
-                    gap:          5,
-                    minHeight:    24,
-                    padding:      '2px 9px',
-                    borderRadius: 999,
-                    border:       `2px solid ${STATUS_BORDER[device.status] || '#94a3b8'}`,
-                    background:   down ? '#991b1b' : 'rgba(15, 23, 42, 0.92)',
-                    color:        '#fff',
-                    fontFamily:   'inherit',
-                    fontSize:     12,
-                    fontWeight:   600,
-                    whiteSpace:   'nowrap',
-                    boxShadow:    '0 1px 6px rgba(0, 0, 0, 0.6)',
-                    cursor:       editMode && isAdmin ? 'grab' : 'pointer',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    width: 26, height: 26, padding: 0, border: 'none', background: 'transparent', borderRadius: '50%',
+                    cursor: editMode && isAdmin ? 'grab' : 'pointer',
                   }}
                 >
-                  <StatusDot status={device.status} size={8} pulse />
-                  {down && <span aria-hidden="true">⚠</span>}
-                  <span dir="auto" style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
-                  {shown.zoom >= IP_FROM_ZOOM && name !== device.ip && (
-                    <span style={{ fontSize: 11, fontWeight: 400, color: '#cbd5e1', fontFamily: 'monospace' }}>{device.ip}</span>
-                  )}
+                  <span aria-hidden="true" style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    width: isOn ? size + 3 : size, height: isOn ? size + 3 : size, borderRadius: '50%',
+                    background: STATUS_COLOR[device.status] || '#64748b',
+                    border: '2px solid #fff',
+                    boxShadow: down ? '0 0 0 4px rgba(239, 68, 68, 0.5), 0 1px 5px rgba(0, 0, 0, 0.8)' : '0 1px 5px rgba(0, 0, 0, 0.8)',
+                    color: '#fff', fontSize: 10, fontWeight: 800, lineHeight: 1,
+                  }}>{down ? '!' : unit}</span>
                 </button>
 
+                {showNames && (
+                  <div dir="auto" style={{
+                    position: 'absolute', top: 23, left: '50%', transform: 'translateX(-50%)',
+                    whiteSpace: 'nowrap', padding: '1px 6px', borderRadius: 6, fontSize: 10, color: '#fff',
+                    pointerEvents: 'none', ...panel,
+                  }}>{unit ? `${name} ${unit}` : name}</div>
+                )}
+
                 {/* Remove button in edit mode */}
-                {editMode && isAdmin && (
+                {editMode && isAdmin && isOn && (
                   <button
                     type="button"
                     aria-label={`${t('map_remove')} ${name}`}
+                    title={`${t('map_remove')} ${name}`}
                     onPointerDown={e => e.stopPropagation()}
                     onClick={(e) => { e.stopPropagation(); removeFromMap(device.id); }}
                     style={{
-                      position:     'absolute',
-                      top:          -12,
-                      left:         -12,
-                      background:   '#dc2626',
-                      border:       '1px solid #fff',
-                      borderRadius: '50%',
-                      width:        20, height: 20,
-                      padding:      0,
-                      cursor:       'pointer',
-                      color:        '#fff',
-                      fontSize:     12,
-                      lineHeight:   '18px',
+                      position: 'absolute', top: -12, left: -12, width: 20, height: 20, padding: 0,
+                      background: '#dc2626', border: '1px solid #fff', borderRadius: '50%',
+                      cursor: 'pointer', color: '#fff', fontSize: 12, lineHeight: '18px',
                     }}
                   >×</button>
                 )}
@@ -456,23 +510,22 @@ export default function MapPage() {
             onPointerDown={e => e.stopPropagation()}
             style={{
               position: 'absolute', top: 10, left: 10, zIndex: 5, direction: 'ltr', cursor: 'default',
-              display: 'flex', alignItems: 'center', gap: 4, padding: 4, borderRadius: 10,
-              background: 'rgba(15, 23, 42, 0.92)', border: '1px solid #334155',
+              display: 'flex', alignItems: 'center', gap: 4, padding: 4, borderRadius: 10, ...panel,
             }}
           >
-            <button type="button" className="nm-btn nm-btn-ghost" style={{ color: '#fff', minWidth: 34 }} aria-label={t('map_zoom_out')} title={t('map_zoom_out')} onClick={() => zoomAt(0.8)}>−</button>
+            <button type="button" className="nm-btn nm-btn-ghost" style={{ ...toolButton, minWidth: 34 }} aria-label={t('map_zoom_out')} title={t('map_zoom_out')} onClick={() => zoomAt(0.8)}>−</button>
             <span style={{ color: '#cbd5e1', fontSize: 12, minWidth: 42, textAlign: 'center' }}>{Math.round((shown?.zoom ?? 1) * 100)}%</span>
-            <button type="button" className="nm-btn nm-btn-ghost" style={{ color: '#fff', minWidth: 34 }} aria-label={t('map_zoom_in')} title={t('map_zoom_in')} onClick={() => zoomAt(1.25)}>+</button>
-            <button type="button" className="nm-btn nm-btn-ghost" style={{ color: '#fff' }} onClick={fitAll}>{t('map_fit')}</button>
-            <button type="button" className="nm-btn nm-btn-ghost" style={{ color: '#fff' }} onClick={focusSwitches} disabled={positions.length === 0}>{t('map_focus')}</button>
+            <button type="button" className="nm-btn nm-btn-ghost" style={{ ...toolButton, minWidth: 34 }} aria-label={t('map_zoom_in')} title={t('map_zoom_in')} onClick={() => zoomAt(1.25)}>+</button>
+            <button type="button" className="nm-btn nm-btn-ghost" style={toolButton} onClick={fitAll}>{t('map_fit')}</button>
+            <button type="button" className="nm-btn nm-btn-ghost" style={toolButton} onClick={focusSwitches} disabled={points.length === 0}>{t('map_focus')}</button>
+            <button type="button" className={`nm-btn ${showNames ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={showNames} onClick={() => setShowNames(v => !v)}>{t('map_names')}</button>
           </div>
 
-          {/* מקרא צבעי הקווים */}
+          {/* מקרא */}
           {lines.length > 0 && (
             <div style={{
               position: 'absolute', bottom: 10, left: 10, zIndex: 5, display: 'flex', gap: 12,
-              padding: '5px 10px', borderRadius: 8, fontSize: 11, color: '#e2e8f0',
-              background: 'rgba(15, 23, 42, 0.92)', border: '1px solid #334155',
+              padding: '5px 10px', borderRadius: 8, fontSize: 11, color: '#e2e8f0', ...panel,
             }}>
               {LEGEND.map(([color, key]) => (
                 <span key={key} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -480,58 +533,60 @@ export default function MapPage() {
                   {t(key)}
                 </span>
               ))}
+              {hasIndirect && (
+                <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <span aria-hidden="true" style={{ width: 18, borderTop: '3px dashed #e2e8f0' }} />
+                  {t('map_indirect')}
+                </span>
+              )}
             </div>
           )}
         </div>
 
-        {/* Sidebar: unplaced devices */}
-        {editMode && isAdmin && unplaced.length > 0 && (
+        {/* Sidebar (edit mode) */}
+        {editMode && isAdmin && (unplaced.length > 0 || stacks.length > 0) && (
           <div style={{
-            width:       220,
+            width:       230,
             background:  'var(--bg-card)',
             border:      '1px solid var(--border)',
             borderRadius: 12,
             padding:     12,
             overflowY:   'auto',
           }}>
-            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8, color: 'var(--text-muted)' }}>
-              {t('unplaced_devices', { count: unplaced.length })}
-            </div>
-            {unplaced.map(d => (
-              <div
-                key={d.id}
-                style={{
-                  display:      'flex',
-                  alignItems:   'center',
-                  justifyContent: 'space-between',
-                  padding:      '6px 8px',
-                  background:   'var(--bg-secondary)',
-                  borderRadius: 6,
-                  marginBottom: 6,
-                  fontSize:     12,
-                }}
-              >
-                <div>
-                  <div style={{ color: 'var(--text-primary)' }}>{deviceLabel(d)}</div>
-                  <div style={{ color: 'var(--text-muted)', fontSize: 11 }}>{d.ip}</div>
+            {stacks.length > 0 && (
+              <>
+                <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8, color: 'var(--text-muted)' }}>{t('map_split_title')}</div>
+                {stacks.map(d => (
+                  <SideRow key={d.id} title={deviceLabel(d)} sub={t('map_units', { count: d.stack_members })}>
+                    <button className="nm-btn nm-btn-ghost" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => toggleSplit(d)}>
+                      {d.map_x2 == null ? t('map_split') : t('map_unsplit')}
+                    </button>
+                  </SideRow>
+                ))}
+              </>
+            )}
+            {unplaced.length > 0 && (
+              <>
+                <div style={{ fontSize: 12, fontWeight: 700, margin: '10px 0 8px', color: 'var(--text-muted)' }}>
+                  {t('unplaced_devices', { count: unplaced.length })}
                 </div>
-                <button
-                  className="nm-btn nm-btn-primary"
-                  style={{ padding: '3px 8px', fontSize: 11 }}
-                  onClick={() => placeDevice(d)}
-                >+</button>
-              </div>
-            ))}
+                {unplaced.map(d => (
+                  <SideRow key={d.id} title={deviceLabel(d)} sub={d.ip}>
+                    <button className="nm-btn nm-btn-primary" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => placeDevice(d)}>+</button>
+                  </SideRow>
+                ))}
+              </>
+            )}
           </div>
         )}
       </div>
 
       {/* Tooltip */}
-      {tooltip && (
-        <div style={{
+      {tip && (
+        <div role="tooltip" style={{
           position:   'fixed',
-          left:       tooltip.x + 12,
-          top:        tooltip.y - 40,
+          left:       Math.min(tooltip.x + 14, window.innerWidth - 230),
+          top:        Math.max(8, tooltip.y - 40),
           background: 'var(--bg-card)',
           border:     '1px solid var(--border)',
           borderRadius: 8,
@@ -541,10 +596,12 @@ export default function MapPage() {
           pointerEvents: 'none',
           boxShadow:  '0 4px 16px rgba(0,0,0,0.3)',
         }}>
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>{deviceLabel(tooltip.device)}</div>
-          <div style={{ color: 'var(--text-muted)' }}>{tooltip.device.ip}</div>
-          <div>↓ {formatBps(tooltip.device.total_in_bps)}</div>
-          <div>↑ {formatBps(tooltip.device.total_out_bps)}</div>
+          <div style={{ fontWeight: 700, marginBottom: 4 }}>
+            {deviceLabel(tip.device)}{tip.unit ? ` · ${t('map_unit')} ${tip.unit}` : ''}
+          </div>
+          <div style={{ color: 'var(--text-muted)' }}>{tip.device.ip}</div>
+          <div>↓ {formatBps(tipData.total_in_bps)}</div>
+          <div>↑ {formatBps(tipData.total_out_bps)}</div>
           {!editMode && <div style={{ color: 'var(--accent)', marginTop: 4 }}>{t('click_for_details')}</div>}
         </div>
       )}
@@ -552,6 +609,21 @@ export default function MapPage() {
       <div style={{ marginTop: 10, fontSize: 11, color: 'var(--text-muted)', textAlign: 'center' }}>
         {editMode ? `✏️ ${t('map_edit_hint')}` : t('map_view_hint')}
       </div>
+    </div>
+  );
+}
+
+function SideRow({ title, sub, children }) {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6,
+      padding: '6px 8px', background: 'var(--bg-secondary)', borderRadius: 6, marginBottom: 6, fontSize: 12,
+    }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</div>
+        <div style={{ color: 'var(--text-muted)', fontSize: 11 }}>{sub}</div>
+      </div>
+      {children}
     </div>
   );
 }

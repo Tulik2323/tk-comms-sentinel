@@ -2,6 +2,25 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.8] — 2026-12-25
+
+### Added
+- **A switch with several units can show as two points on the map**, for a stack or IRF split between two rooms.
+  Each link goes to the point of the unit it is connected to, read from the port name.
+- **Dashed lines through switches that are not on the map.** A placed switch with no direct link to another placed
+  switch now shows how it reaches one, and the hover text names the switches on the way.
+- **Search on the topology screen** by name or IP address. The found switch is selected and centred, and stays
+  selected across the automatic refresh.
+- **IP address on every switch in the topology graph.**
+
+### Changed
+- Switches on the map are dots. Name, IP address and traffic show on hover, which also highlights the switch's links.
+  A button shows names under all dots.
+- A selected switch and its links on the topology screen keep their status and load colours.
+
+### Fixed
+- Removing a switch from the map had no effect because the server rejected the request.
+
 ## [1.18.7] — 2026-12-25
 
 ### Added
