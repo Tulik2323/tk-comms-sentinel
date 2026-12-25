@@ -122,7 +122,9 @@ export default function MapPage() {
           style={{
             flex:         1,
             position:     'relative',
-            background:   hasImage ? 'transparent' : 'var(--bg-card)',
+            // backgroundColor, not the `background` shorthand: the shorthand resets background-size and
+            // background-repeat when the image arrives after mount, so the plan was tiled at its natural size.
+            backgroundColor: hasImage ? 'transparent' : 'var(--bg-card)',
             backgroundImage: hasImage ? 'url(/api/map/image)' : 'none',
             backgroundSize:  'contain',
             backgroundRepeat: 'no-repeat',

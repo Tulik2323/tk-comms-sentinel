@@ -2,6 +2,12 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.5] — 2026-12-25
+
+### Fixed
+- **The network map repeated the floor plan.** After the image was uploaded, the map drew it at its natural size and
+  tiled it across the area, so the plan appeared two or more times. The plan now fits the map area once.
+
 ## [1.18.4] — 2026-12-15
 
 ### Fixed
