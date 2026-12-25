@@ -1,5 +1,5 @@
-// MapPage — מפת קומה עם סוויצ'ים ב-drag&drop
-import { useState, useEffect, useRef } from 'react';
+// MapPage — מפת קומה: תוכנית עם מתגים והקשרים ביניהם, עם זום, הזזה וגרירה
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../hooks/useAuth';
@@ -9,34 +9,162 @@ import api from '../lib/api';
 import { deviceLabel } from '../lib/deviceLabel';
 import { useTopology } from '../hooks/useTopology';
 
+// זום 1 = כל התמונה נכנסת למסך. המרכז (cx, cy) והמיקומים של המתגים נשמרים באחוזים מהתמונה,
+// כך שהם לא תלויים בגודל החלון.
+const MIN_ZOOM      = 1;
+const MAX_ZOOM      = 8;
+const FOCUS_MAX     = 4;    // "התמקד במתגים" לא מגדיל יותר מזה
+const IP_FROM_ZOOM  = 2;    // מכאן מוצגת גם כתובת ה-IP על המתג
+const VIEW_KEY      = 'tkcs.map.view';
+const STATUS_BORDER = { up: '#22c55e', down: '#ef4444' };
+const LEGEND        = [['#22c55e', 'map_link_ok'], ['#f97316', 'map_link_busy'], ['#ef4444', 'map_link_heavy']];
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+// לא מאפשרים לגרור את התמונה אל מחוץ למסך
+function clampView(view, box, base) {
+  const zoom = clamp(view.zoom, MIN_ZOOM, MAX_ZOOM);
+  if (!box || !base) return { ...view, zoom };
+  const axis = (center, size, viewport) => {
+    if (size <= viewport) return 50;
+    const half = (viewport / 2 / size) * 100;
+    return clamp(center, half, 100 - half);
+  };
+  return { zoom, cx: axis(view.cx, base.w * zoom, box.w), cy: axis(view.cy, base.h * zoom, box.h) };
+}
+
+// התצוגה האחרונה נשמרת בדפדפן, כדי שהמפה תיפתח באותו אזור
+function loadView() {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY));
+    if (v && [v.zoom, v.cx, v.cy].every(Number.isFinite)) return v;
+  } catch { /* אין תצוגה שמורה */ }
+  return { zoom: 1, cx: 50, cy: 50 };
+}
+
 export default function MapPage() {
   const { t }        = useTranslation();
-  const { user }     = useNavigate ? useAuth() : { user: null };
+  const { user }     = useAuth();
   const navigate     = useNavigate();
   const isAdmin      = user?.role === 'admin';
 
-  const [hasImage,   setHasImage]   = useState(false);
+  const [image,      setImage]      = useState(undefined); // undefined = טוען, null = אין תמונה, אחרת כתובת blob
+  const [natural,    setNatural]    = useState(null);      // גודל התמונה המקורי
+  const [box,        setBox]        = useState(null);      // גודל אזור המפה
+  const [view,       setView]       = useState(loadView);
   const [positions,  setPositions]  = useState([]);
   const [devices,    setDevices]    = useState([]);
-  const [dragging,   setDragging]   = useState(null); // { deviceId, startX, startY }
-  const [tooltip,    setTooltip]    = useState(null); // { device, x, y }
+  const [tooltip,    setTooltip]    = useState(null);      // { device, x, y }
   const [editMode,   setEditMode]   = useState(false);
+  const [grabbing,   setGrabbing]   = useState(false);
   const mapRef       = useRef(null);
+  const drag         = useRef(null);                       // { type: 'pan' | 'marker', ... }
+  const saveTimers   = useRef({});
+  const geom         = useRef({});
   // הקשרים מ-LLDP, אותם נתונים כמו בטופולוגיה (נטען כל דקה)
   const { graph }    = useTopology(60);
 
-  // טען מכשירים, מיקומים, ובדוק תמונה
+  // התמונה דורשת הרשאה, ותג img לא שולח אותה. לכן טוענים אותה כאן ומציגים מכתובת blob.
+  const loadImage = useCallback((fresh) => {
+    api.get('/map/image', { responseType: 'blob', params: fresh ? { v: Date.now() } : undefined })
+      .then(r => { setNatural(null); setImage(URL.createObjectURL(r.data)); })
+      .catch(() => setImage(null));
+  }, []);
+
+  useEffect(() => () => { if (image) URL.revokeObjectURL(image); }, [image]);
+
+  // טען תמונה, מכשירים ומיקומים
   useEffect(() => {
-    api.get('/map/image').then(() => setHasImage(true)).catch(() => setHasImage(false));
+    loadImage(false);
     api.get('/map/positions').then(r => setPositions(r.data)).catch(() => {});
     api.get('/devices').then(r => setDevices(r.data)).catch(() => {});
 
-    // רענן מיקומים כל 30 שניות
+    // רענן מיקומים כל 30 שניות (לא באמצע גרירה)
     const iv = setInterval(() => {
-      api.get('/map/positions').then(r => setPositions(r.data)).catch(() => {});
+      api.get('/map/positions').then(r => { if (!drag.current) setPositions(r.data); }).catch(() => {});
     }, 30000);
     return () => clearInterval(iv);
+  }, [loadImage]);
+
+  useEffect(() => {
+    const el = mapRef.current;
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch { /* אחסון חסום */ }
+  }, [view]);
+
+  // גודל התמונה בזום 1. בלי תמונה, כל השטח.
+  let base = null;
+  if (box && image && natural) {
+    const scale = Math.min(box.w / natural.w, box.h / natural.h);
+    base = { w: natural.w * scale, h: natural.h * scale };
+  } else if (box && image === null) {
+    base = box;
+  }
+  const shown = base ? clampView(view, box, base) : null;
+  // המלבן של התמונה בתוך אזור המפה, בפיקסלים
+  const rect  = shown ? {
+    w:    base.w * shown.zoom,
+    h:    base.h * shown.zoom,
+    left: box.w / 2 - (shown.cx / 100) * base.w * shown.zoom,
+    top:  box.h / 2 - (shown.cy / 100) * base.h * shown.zoom,
+  } : null;
+  const toScreen = (p) => ({ x: rect.left + (p.map_x / 100) * rect.w, y: rect.top + (p.map_y / 100) * rect.h });
+  geom.current = { box, base };
+
+  const updateView = useCallback((change) => {
+    setView(prev => {
+      const g = geom.current;
+      return clampView(change(clampView(prev, g.box, g.base)), g.box, g.base);
+    });
+  }, []);
+
+  // זום סביב נקודה במסך (ברירת מחדל: המרכז), כך שמה שמתחת לסמן נשאר במקום
+  const zoomAt = useCallback((factor, px, py) => {
+    updateView(v => {
+      const { box: b, base: s } = geom.current;
+      if (!b || !s) return v;
+      const x    = px ?? b.w / 2;
+      const y    = py ?? b.h / 2;
+      const ix   = ((x - (b.w / 2 - (v.cx / 100) * s.w * v.zoom)) / (s.w * v.zoom)) * 100;
+      const iy   = ((y - (b.h / 2 - (v.cy / 100) * s.h * v.zoom)) / (s.h * v.zoom)) * 100;
+      const zoom = clamp(v.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+      return {
+        zoom,
+        cx: ix + ((b.w / 2 - x) / (s.w * zoom)) * 100,
+        cy: iy + ((b.h / 2 - y) / (s.h * zoom)) * 100,
+      };
+    });
+  }, [updateView]);
+
+  // גלגלת: מאזין ידני, כי onWheel של React הוא passive ואי אפשר לעצור בו את גלילת הדף
+  useEffect(() => {
+    const el = mapRef.current;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left - el.clientLeft, e.clientY - r.top - el.clientTop);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [zoomAt]);
+
+  const fitAll = () => updateView(() => ({ zoom: 1, cx: 50, cy: 50 }));
+
+  function focusSwitches() {
+    if (!base || positions.length === 0) return;
+    const xs = positions.map(p => p.map_x);
+    const ys = positions.map(p => p.map_y);
+    const spanX = ((Math.max(...xs) - Math.min(...xs)) / 100) * base.w;
+    const spanY = ((Math.max(...ys) - Math.min(...ys)) / 100) * base.h;
+    const zoom  = clamp(Math.min(spanX ? (box.w * 0.7) / spanX : Infinity, spanY ? (box.h * 0.7) / spanY : Infinity),
+      MIN_ZOOM, FOCUS_MAX);
+    updateView(() => ({ zoom, cx: (Math.max(...xs) + Math.min(...xs)) / 2, cy: (Math.max(...ys) + Math.min(...ys)) / 2 }));
+  }
 
   // העלאת תמונה
   async function uploadImage(e) {
@@ -45,55 +173,101 @@ export default function MapPage() {
     const form = new FormData();
     form.append('image', file);
     await api.post('/map/image', form, { headers: { 'Content-Type': 'multipart/form-data' } });
-    setHasImage(true);
+    fitAll();
+    loadImage(true);
   }
 
-  // Drag start
-  function onMouseDown(e, device) {
-    if (!editMode || !isAdmin) return;
+  const movePosition = (id, pos) => setPositions(prev => prev.map(p => p.id === id ? { ...p, ...pos } : p));
+  const savePosition = (id, pos) => api.put(`/map/positions/${id}`, pos).catch(console.error);
+
+  // גרירה של הרקע מזיזה את המפה
+  function startPan(e) {
+    if (e.button !== 0 || !shown) return;
+    drag.current = { type: 'pan', x: e.clientX, y: e.clientY, cx: shown.cx, cy: shown.cy };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setGrabbing(true);
+  }
+
+  // במצב עריכה גרירה של מתג מזיזה את המתג
+  function startMarker(e, device) {
+    e.stopPropagation();
+    if (e.button !== 0 || !editMode || !isAdmin) return;
     e.preventDefault();
-    setDragging({ device, startX: e.clientX, startY: e.clientY });
+    setTooltip(null);
+    drag.current = { type: 'marker', id: device.id, moved: null };
+    mapRef.current.setPointerCapture(e.pointerId);
+    setGrabbing(true);
   }
 
-  // Drag move
-  function onMouseMove(e) {
-    if (!dragging || !mapRef.current) return;
-    const rect = mapRef.current.getBoundingClientRect();
-    const x    = ((e.clientX - rect.left) / rect.width)  * 100;
-    const y    = ((e.clientY - rect.top)  / rect.height) * 100;
-    setPositions(prev =>
-      prev.map(p => p.id === dragging.device.id
-        ? { ...p, map_x: Math.max(0, Math.min(100, x)), map_y: Math.max(0, Math.min(100, y)) }
-        : p
-      )
-    );
-  }
-
-  // Drag end — שמור
-  async function onMouseUp(e) {
-    if (!dragging || !mapRef.current) return;
-    const pos = positions.find(p => p.id === dragging.device.id);
-    if (pos) {
-      await api.put(`/map/positions/${dragging.device.id}`, {
-        map_x: pos.map_x, map_y: pos.map_y
-      }).catch(console.error);
+  function onPointerMove(e) {
+    const d = drag.current;
+    if (!d || !rect) return;
+    if (d.type === 'pan') {
+      const cx = d.cx - ((e.clientX - d.x) / rect.w) * 100;
+      const cy = d.cy - ((e.clientY - d.y) / rect.h) * 100;
+      updateView(v => ({ zoom: v.zoom, cx, cy }));
+      return;
     }
-    setDragging(null);
+    const el = mapRef.current;
+    const r  = el.getBoundingClientRect();
+    d.moved = {
+      map_x: clamp(((e.clientX - r.left - el.clientLeft - rect.left) / rect.w) * 100, 0, 100),
+      map_y: clamp(((e.clientY - r.top - el.clientTop - rect.top) / rect.h) * 100, 0, 100),
+    };
+    movePosition(d.id, d.moved);
+  }
+
+  function endDrag() {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    setGrabbing(false);
+    if (d.type === 'marker' && d.moved) savePosition(d.id, d.moved);
+  }
+
+  // מקלדת במצב עריכה: חצים מזיזים מתג (Shift = צעד גדול)
+  function onMarkerKey(e, device) {
+    const step  = e.shiftKey ? 2 : 0.5;
+    const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!delta || !editMode || !isAdmin) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pos = { map_x: clamp(device.map_x + delta[0], 0, 100), map_y: clamp(device.map_y + delta[1], 0, 100) };
+    movePosition(device.id, pos);
+    clearTimeout(saveTimers.current[device.id]);
+    saveTimers.current[device.id] = setTimeout(() => savePosition(device.id, pos), 500);
+  }
+
+  // מקלדת על המפה עצמה: + ו- לזום, 0 להתאמה, חצים להזזה
+  function onMapKey(e) {
+    if (e.target !== e.currentTarget) return;
+    const pan = { ArrowLeft: [-60, 0], ArrowRight: [60, 0], ArrowUp: [0, -60], ArrowDown: [0, 60] }[e.key];
+    if (e.key === '+' || e.key === '=') zoomAt(1.25);
+    else if (e.key === '-') zoomAt(0.8);
+    else if (e.key === '0') fitAll();
+    else if (pan && rect) updateView(v => ({ zoom: v.zoom, cx: v.cx + (pan[0] / rect.w) * 100, cy: v.cy + (pan[1] / rect.h) * 100 }));
+    else return;
+    e.preventDefault();
   }
 
   // מכשירים שעדיין אין להם מיקום
   const unplaced = devices.filter(d => !positions.find(p => p.id === d.id));
 
-  // הוסף מכשיר למפה
+  // הוסף מכשיר למפה, במרכז האזור שרואים עכשיו
   async function placeDevice(device) {
-    await api.put(`/map/positions/${device.id}`, { map_x: 50, map_y: 50 });
-    setPositions(prev => [...prev, { ...device, map_x: 50, map_y: 50 }]);
+    const pos = { map_x: shown?.cx ?? 50, map_y: shown?.cy ?? 50 };
+    await api.put(`/map/positions/${device.id}`, pos);
+    setPositions(prev => [...prev, { ...device, ...pos }]);
   }
 
   // הסר מכשיר מהמפה
   async function removeFromMap(deviceId) {
     await api.put(`/map/positions/${deviceId}`, { map_x: null, map_y: null });
     setPositions(prev => prev.filter(p => p.id !== deviceId));
+  }
+
+  function showTooltip(device, x, y) {
+    if (!drag.current) setTooltip({ device: devices.find(d => d.id === device.id) || device, x, y });
   }
 
   // קו מוצג רק כשגם שני המתגים שלו על המפה. הצבע והעובי כמו בטופולוגיה (לפי העומס)
@@ -126,50 +300,69 @@ export default function MapPage() {
         {/* Map area */}
         <div
           ref={mapRef}
+          tabIndex={0}
+          role="application"
+          aria-label={t('map_canvas_label')}
           style={{
             flex:         1,
+            minWidth:     0,
             position:     'relative',
-            // backgroundColor, not the `background` shorthand: the shorthand resets background-size and
-            // background-repeat when the image arrives after mount, so the plan was tiled at its natural size.
-            backgroundColor: hasImage ? 'transparent' : 'var(--bg-card)',
-            backgroundImage: hasImage ? 'url(/api/map/image)' : 'none',
-            backgroundSize:  'contain',
-            backgroundRepeat: 'no-repeat',
-            backgroundPosition: 'center',
+            background:   'var(--bg-card)',
             border:       '1px solid var(--border)',
             borderRadius: 12,
             overflow:     'hidden',
-            cursor:       dragging ? 'grabbing' : 'default',
+            cursor:       grabbing ? 'grabbing' : 'grab',
+            touchAction:  'none',
+            userSelect:   'none',
           }}
-          onMouseMove={onMouseMove}
-          onMouseUp={onMouseUp}
-          onMouseLeave={onMouseUp}
+          onPointerDown={startPan}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onKeyDown={onMapKey}
         >
-          {/* קווים בין מתגים מחוברים, מתחת לתיבות המכשירים */}
-          <svg style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
-            {lines.map(e => {
-              const a = placed.get(e.from);
-              const b = placed.get(e.to);
-              return (
-                <line
-                  key={e.id}
-                  x1={`${a.map_x}%`} y1={`${a.map_y}%`}
-                  x2={`${b.map_x}%`} y2={`${b.map_y}%`}
-                  stroke={e.color?.color || '#22c55e'}
-                  strokeWidth={(e.width || 1) + 1}
-                  strokeOpacity={0.85}
-                >
-                  <title>{formatBps(e.bps || 0)}</title>
-                </line>
-              );
-            })}
-          </svg>
+          {image && (
+            <img
+              src={image}
+              alt={t('map_title')}
+              draggable={false}
+              onLoad={e => setNatural({ w: e.target.naturalWidth || 1600, h: e.target.naturalHeight || 900 })}
+              style={{
+                position:      'absolute',
+                left:          rect ? rect.left : 0,
+                top:           rect ? rect.top : 0,
+                width:         rect ? rect.w : 0,
+                height:        rect ? rect.h : 0,
+                maxWidth:      'none',
+                pointerEvents: 'none',
+              }}
+            />
+          )}
 
-          {!hasImage && (
+          {/* קווים בין מתגים מחוברים, מתחת לתיבות. קו כהה מתחת לצבע, כדי שייראה גם על תמונה בהירה */}
+          {rect && (
+            <svg style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+              {lines.map(e => {
+                const a = toScreen(placed.get(e.from));
+                const b = toScreen(placed.get(e.to));
+                const width = (e.width || 1) + 2;
+                return (
+                  <g key={e.id}>
+                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0f172a" strokeOpacity={0.75} strokeWidth={width + 3} strokeLinecap="round" />
+                    <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={e.color?.color || '#22c55e'} strokeWidth={width} strokeLinecap="round" style={{ pointerEvents: 'stroke' }}>
+                      <title>{formatBps(e.bps || 0)}</title>
+                    </line>
+                  </g>
+                );
+              })}
+            </svg>
+          )}
+
+          {image === null && (
             <div style={{
               position: 'absolute', inset: 0,
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: 'var(--text-muted)', textAlign: 'center',
+              color: 'var(--text-muted)', textAlign: 'center', pointerEvents: 'none',
             }}>
               <div>
                 <div style={{ fontSize: 48, marginBottom: 12 }}>🗺️</div>
@@ -179,77 +372,116 @@ export default function MapPage() {
             </div>
           )}
 
-          {/* Device markers */}
-          {positions.map(device => {
-            const liveData = devices.find(d => d.id === device.id) || device;
+          {/* Device markers: תגית קטנה בגודל קבוע, לא משנה מה הזום */}
+          {rect && positions.map(device => {
+            const at   = toScreen(device);
+            const down = device.status === 'down';
+            const name = deviceLabel(device);
             return (
               <div
                 key={device.id}
                 style={{
                   position:  'absolute',
-                  left:      `${device.map_x}%`,
-                  top:       `${device.map_y}%`,
+                  left:      at.x,
+                  top:       at.y,
                   transform: 'translate(-50%, -50%)',
-                  cursor:    editMode && isAdmin ? 'grab' : 'pointer',
-                  userSelect:'none',
-                  zIndex:    dragging?.device.id === device.id ? 100 : 1,
+                  zIndex:    down ? 3 : 2,
                 }}
-                onMouseDown={(e) => onMouseDown(e, device)}
-                onClick={() => !editMode && navigate(`/devices/${device.id}`)}
-                onMouseEnter={(e) => {
-                  if (!dragging) setTooltip({ device: liveData, x: e.clientX, y: e.clientY });
-                }}
-                onMouseLeave={() => setTooltip(null)}
               >
-                {/* מכשיר icon */}
-                <div style={{
-                  background:   device.status === 'down' ? '#7f1d1d' : device.status === 'up' ? '#14532d' : '#374151',
-                  border:       `2px solid ${device.status === 'down' ? '#ef4444' : device.status === 'up' ? '#22c55e' : '#64748b'}`,
-                  borderRadius: 8,
-                  padding:      '6px 10px',
-                  minWidth:     100,
-                  boxShadow:    '0 2px 8px rgba(0,0,0,0.4)',
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
-                    <StatusDot status={device.status} size={8} pulse />
-                    <span style={{ fontSize: 11, fontWeight: 700, color: '#ffffff', whiteSpace: 'nowrap' }}>
-                      {device.name || device.sys_name || device.ip}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
-                    {device.ip}
-                  </div>
-                  {liveData.total_in_bps != null && (
-                    <div style={{ fontSize: 10, color: '#22c55e', marginTop: 2 }}>
-                      ↓{formatBps(liveData.total_in_bps)}
-                    </div>
+                <button
+                  type="button"
+                  aria-label={`${name}, ${device.ip}${down ? `, ${t('map_marker_down')}` : ''}`}
+                  onPointerDown={e => startMarker(e, device)}
+                  onClick={() => !editMode && navigate(`/devices/${device.id}`)}
+                  onKeyDown={e => onMarkerKey(e, device)}
+                  onMouseEnter={e => showTooltip(device, e.clientX, e.clientY)}
+                  onMouseLeave={() => setTooltip(null)}
+                  onFocus={e => { const r = e.currentTarget.getBoundingClientRect(); showTooltip(device, r.right, r.top + 40); }}
+                  onBlur={() => setTooltip(null)}
+                  style={{
+                    display:      'flex',
+                    alignItems:   'center',
+                    gap:          5,
+                    minHeight:    24,
+                    padding:      '2px 9px',
+                    borderRadius: 999,
+                    border:       `2px solid ${STATUS_BORDER[device.status] || '#94a3b8'}`,
+                    background:   down ? '#991b1b' : 'rgba(15, 23, 42, 0.92)',
+                    color:        '#fff',
+                    fontFamily:   'inherit',
+                    fontSize:     12,
+                    fontWeight:   600,
+                    whiteSpace:   'nowrap',
+                    boxShadow:    '0 1px 6px rgba(0, 0, 0, 0.6)',
+                    cursor:       editMode && isAdmin ? 'grab' : 'pointer',
+                  }}
+                >
+                  <StatusDot status={device.status} size={8} pulse />
+                  {down && <span aria-hidden="true">⚠</span>}
+                  <span dir="auto" style={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
+                  {shown.zoom >= IP_FROM_ZOOM && name !== device.ip && (
+                    <span style={{ fontSize: 11, fontWeight: 400, color: '#cbd5e1', fontFamily: 'monospace' }}>{device.ip}</span>
                   )}
-                </div>
+                </button>
 
                 {/* Remove button in edit mode */}
                 {editMode && isAdmin && (
                   <button
-                    onMouseDown={e => e.stopPropagation()}
+                    type="button"
+                    aria-label={`${t('map_remove')} ${name}`}
+                    onPointerDown={e => e.stopPropagation()}
                     onClick={(e) => { e.stopPropagation(); removeFromMap(device.id); }}
                     style={{
                       position:     'absolute',
-                      top:          -8,
-                      left:         -8,
-                      background:   '#ef4444',
-                      border:       'none',
+                      top:          -12,
+                      left:         -12,
+                      background:   '#dc2626',
+                      border:       '1px solid #fff',
                       borderRadius: '50%',
-                      width:        16, height: 16,
+                      width:        20, height: 20,
+                      padding:      0,
                       cursor:       'pointer',
                       color:        '#fff',
-                      fontSize:     10,
-                      lineHeight:   '16px',
-                      textAlign:    'center',
+                      fontSize:     12,
+                      lineHeight:   '18px',
                     }}
                   >×</button>
                 )}
               </div>
             );
           })}
+
+          {/* כפתורי זום */}
+          <div
+            onPointerDown={e => e.stopPropagation()}
+            style={{
+              position: 'absolute', top: 10, left: 10, zIndex: 5, direction: 'ltr', cursor: 'default',
+              display: 'flex', alignItems: 'center', gap: 4, padding: 4, borderRadius: 10,
+              background: 'rgba(15, 23, 42, 0.92)', border: '1px solid #334155',
+            }}
+          >
+            <button type="button" className="nm-btn nm-btn-ghost" style={{ color: '#fff', minWidth: 34 }} aria-label={t('map_zoom_out')} title={t('map_zoom_out')} onClick={() => zoomAt(0.8)}>−</button>
+            <span style={{ color: '#cbd5e1', fontSize: 12, minWidth: 42, textAlign: 'center' }}>{Math.round((shown?.zoom ?? 1) * 100)}%</span>
+            <button type="button" className="nm-btn nm-btn-ghost" style={{ color: '#fff', minWidth: 34 }} aria-label={t('map_zoom_in')} title={t('map_zoom_in')} onClick={() => zoomAt(1.25)}>+</button>
+            <button type="button" className="nm-btn nm-btn-ghost" style={{ color: '#fff' }} onClick={fitAll}>{t('map_fit')}</button>
+            <button type="button" className="nm-btn nm-btn-ghost" style={{ color: '#fff' }} onClick={focusSwitches} disabled={positions.length === 0}>{t('map_focus')}</button>
+          </div>
+
+          {/* מקרא צבעי הקווים */}
+          {lines.length > 0 && (
+            <div style={{
+              position: 'absolute', bottom: 10, left: 10, zIndex: 5, display: 'flex', gap: 12,
+              padding: '5px 10px', borderRadius: 8, fontSize: 11, color: '#e2e8f0',
+              background: 'rgba(15, 23, 42, 0.92)', border: '1px solid #334155',
+            }}>
+              {LEGEND.map(([color, key]) => (
+                <span key={key} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <span aria-hidden="true" style={{ width: 16, height: 3, borderRadius: 2, background: color }} />
+                  {t(key)}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Sidebar: unplaced devices */}

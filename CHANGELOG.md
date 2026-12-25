@@ -2,6 +2,23 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.7] — 2026-12-25
+
+### Added
+- **Zoom and pan on the network map.** Mouse wheel and buttons zoom around the pointer, dragging the background moves
+  the plan, and two buttons fit the whole plan or focus on the placed switches. The last view is remembered in the browser.
+- **Keyboard moves in edit mode.** Arrow keys move the selected switch (Shift for bigger steps).
+
+### Changed
+- Switches are small tags with a status dot that keep their size at any zoom. The IP address shows from 200% zoom,
+  traffic moved to the hover card, and link lines have a dark outline and a colour legend.
+- A new switch is placed in the middle of the area on screen.
+
+### Fixed
+- Switch positions are now measured against the floor plan, not against the screen area, so they stay on the same
+  spot when the window size changes. Switches placed before this version may need to be dragged once.
+- The floor plan is now loaded with the signed-in user's permission instead of relying on the browser cache.
+
 ## [1.18.6] — 2026-12-25
 
 ### Added
