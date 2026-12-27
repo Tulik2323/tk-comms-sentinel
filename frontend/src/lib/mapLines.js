@@ -4,25 +4,52 @@
 
 const MAX_HOPS = 4;
 
+// ספי העומס, באחוזים ממהירות הקו. אותם ספים בשרת (backend/services/topology.js)
+const LOAD_BUSY  = 60;
+const LOAD_HEAVY = 80;
+
+// עומס של קו: התעבורה בכיוון העמוס יותר ביחס למהירות הפורטים שהקו מייצג
+function loadOf(links) {
+  const total = field => links.reduce((sum, l) => sum + (l[field] || 0), 0);
+  const speed = total('speed');
+  const inBps = total('in');
+  const outBps = total('out');
+  const util  = speed ? Math.min(100, Math.round((Math.max(inBps, outBps) / speed) * 100)) : 0;
+  return {
+    speed, util, inBps, outBps,
+    color: util > LOAD_HEAVY ? '#ef4444' : util > LOAD_BUSY ? '#f97316' : '#22c55e',
+    width: util > LOAD_HEAVY ? 4 : util > LOAD_BUSY ? 2 : 1,
+  };
+}
+
+// "10G", ‏"2×10G", ‏"10G+1G"
+function speedText(links) {
+  const count = new Map();
+  for (const l of links) if (l.speed) count.set(l.speed, (count.get(l.speed) || 0) + 1);
+  return [...count.entries()]
+    .sort((a, b) => b[0] - a[0])
+    .map(([speed, n]) => {
+      const one = speed >= 1e9 ? `${+(speed / 1e9).toFixed(1)}G` : `${Math.round(speed / 1e6)}M`;
+      return n > 1 ? `${n}×${one}` : one;
+    })
+    .join('+');
+}
+
+// הנקודה של המתג שאליה מגיע חיבור שיושב על היחידה הזאת
+const pointKey = (device, unit) => (device.map_x2 != null && unit >= 2 ? `${device.id}:2` : String(device.id));
+
 // אילו נקודות של המתג משתתפות בקשר, לפי היחידות שהקשר יושב עליהן
 function pointKeys(device, members) {
-  if (device.map_x2 == null) return [String(device.id)];
-  const units = [...new Set((members || []).map(m => (m >= 2 ? 2 : 1)))];
-  return (units.length ? units : [1]).map(u => (u === 2 ? `${device.id}:2` : String(device.id)));
+  const units = members.length ? members : [1];
+  return [...new Set(units.map(u => pointKey(device, u)))];
 }
+
+const unitsOf = (links, field) => links.map(l => l[field]).filter(u => u != null);
 
 export function buildMapLines(edges, positions) {
   const placed = new Map(positions.map(p => [p.id, p]));
   const lines  = [];
   const direct = new Set();   // מתגים שיש להם קשר ישיר למתג אחר שעל המפה
-
-  const add = (from, fromMembers, to, toMembers, extra) => {
-    for (const a of pointKeys(placed.get(from), fromMembers)) {
-      for (const b of pointKeys(placed.get(to), toMembers)) {
-        lines.push({ key: `${extra.via ? 'via-' : ''}${a}-${b}`, a, b, ids: [from, to], ...extra });
-      }
-    }
-  };
 
   const links = new Map();    // id -> [{ to, mine, theirs }]
   const link  = (from, to, mine, theirs) => {
@@ -31,10 +58,24 @@ export function buildMapLines(edges, positions) {
   };
 
   for (const e of edges) {
-    link(e.from, e.to, e.fromMembers, e.toMembers);
-    link(e.to, e.from, e.toMembers, e.fromMembers);
+    const physical    = e.links || [];
+    const fromMembers = unitsOf(physical, 'fromUnit');
+    const toMembers   = unitsOf(physical, 'toUnit');
+    link(e.from, e.to, fromMembers, toMembers);
+    link(e.to, e.from, toMembers, fromMembers);
     if (e.from === e.to || !placed.has(e.from) || !placed.has(e.to)) continue;
-    add(e.from, e.fromMembers, e.to, e.toMembers, { color: e.color?.color, width: e.width, bps: e.bps });
+
+    // קו אחד לכל זוג נקודות: כמה כבלים בין אותן נקודות מתאחדים לקו אחד
+    const groups = new Map();
+    for (const l of physical) {
+      const a = pointKey(placed.get(e.from), l.fromUnit);
+      const b = pointKey(placed.get(e.to), l.toUnit);
+      if (!groups.has(`${a}-${b}`)) groups.set(`${a}-${b}`, { a, b, links: [] });
+      groups.get(`${a}-${b}`).links.push(l);
+    }
+    for (const [key, group] of groups) {
+      lines.push({ key, a: group.a, b: group.b, ids: [e.from, e.to], label: speedText(group.links), ...loadOf(group.links) });
+    }
     direct.add(e.from);
     direct.add(e.to);
   }
@@ -70,7 +111,11 @@ export function buildMapLines(edges, positions) {
     const pair = [start, best.to].sort().join('-');
     if (done.has(pair)) continue;
     done.add(pair);
-    add(start, best.first, best.to, best.last, { via: best.path, color: '#e2e8f0', width: 1 });
+    for (const a of pointKeys(placed.get(start), best.first)) {
+      for (const b of pointKeys(placed.get(best.to), best.last)) {
+        lines.push({ key: `via-${a}-${b}`, a, b, ids: [start, best.to], via: best.path, color: '#e2e8f0', width: 1 });
+      }
+    }
   }
 
   // מתג מפוצל: קו נקודות בין שתי הנקודות, כדי שיהיה ברור שזה אותו מתג

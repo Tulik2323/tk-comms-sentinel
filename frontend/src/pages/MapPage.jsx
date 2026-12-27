@@ -1,5 +1,5 @@
 // MapPage — מפת קומה: תוכנית עם מתגים והקשרים ביניהם, עם זום, הזזה וגרירה
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, Fragment } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../hooks/useAuth';
@@ -7,6 +7,7 @@ import { formatBps } from '../lib/api';
 import api from '../lib/api';
 import { deviceLabel } from '../lib/deviceLabel';
 import { buildMapLines } from '../lib/mapLines';
+import { placeLabels } from '../lib/mapLabels';
 import { useTopology } from '../hooks/useTopology';
 
 // זום 1 = כל התמונה נכנסת למסך. המרכז (cx, cy) והמיקומים של המתגים נשמרים באחוזים מהתמונה,
@@ -16,6 +17,7 @@ const MAX_ZOOM  = 8;
 const FOCUS_MAX = 4;    // "התמקד במתגים" לא מגדיל יותר מזה
 const VIEW_KEY  = 'tkcs.map.view';
 const NAMES_KEY = 'tkcs.map.names';
+const SPEEDS_KEY = 'tkcs.map.speeds';
 const STATUS_COLOR = { up: '#16a34a', down: '#dc2626' };
 const LEGEND    = [['#22c55e', 'map_link_ok'], ['#f97316', 'map_link_busy'], ['#ef4444', 'map_link_heavy']];
 
@@ -42,8 +44,8 @@ function loadView() {
   return { zoom: 1, cx: 50, cy: 50 };
 }
 
-function loadNames() {
-  try { return localStorage.getItem(NAMES_KEY) === '1'; } catch { return false; }
+function loadFlag(key) {
+  try { return localStorage.getItem(key) === '1'; } catch { return false; }
 }
 
 // מתג מפוצל (map_x2) מוצג בשתי נקודות: אחת ליחידה 1 ואחת לשאר היחידות
@@ -53,6 +55,9 @@ function pointsOf(device) {
   if (!split) return [first];
   return [first, { key: `${device.id}:2`, device, unit: 2, fx: 'map_x2', fy: 'map_y2', map_x: device.map_x2, map_y: device.map_y2 }];
 }
+
+// שם החדר של נקודה במתג מפוצל, אם הוגדר
+const roomOf = (point) => (point.unit ? (point.unit === 1 ? point.device.map_room : point.device.map_room2) || '' : '');
 
 export default function MapPage() {
   const { t }        = useTranslation();
@@ -64,7 +69,9 @@ export default function MapPage() {
   const [natural,    setNatural]    = useState(null);      // גודל התמונה המקורי
   const [box,        setBox]        = useState(null);      // גודל אזור המפה
   const [view,       setView]       = useState(loadView);
-  const [showNames,  setShowNames]  = useState(loadNames);
+  const [showNames,  setShowNames]  = useState(() => loadFlag(NAMES_KEY));
+  const [showSpeeds, setShowSpeeds] = useState(() => loadFlag(SPEEDS_KEY));
+  const [focus,      setFocus]      = useState(null);      // נקודה של מתג מפוצל שהחיבורים אליה מודגשים
   const [positions,  setPositions]  = useState([]);
   const [devices,    setDevices]    = useState([]);
   const [active,     setActive]     = useState(null);      // מזהה הנקודה שהעכבר או המקלדת עליה
@@ -112,8 +119,11 @@ export default function MapPage() {
   }, [view]);
 
   useEffect(() => {
-    try { localStorage.setItem(NAMES_KEY, showNames ? '1' : '0'); } catch { /* אחסון חסום */ }
-  }, [showNames]);
+    try {
+      localStorage.setItem(NAMES_KEY, showNames ? '1' : '0');
+      localStorage.setItem(SPEEDS_KEY, showSpeeds ? '1' : '0');
+    } catch { /* אחסון חסום */ }
+  }, [showNames, showSpeeds]);
 
   // גודל התמונה בזום 1. בלי תמונה, כל השטח.
   let base = null;
@@ -277,7 +287,8 @@ export default function MapPage() {
   // מכשירים שעדיין אין להם מיקום
   const unplaced = devices.filter(d => !positions.find(p => p.id === d.id));
   // מתגי מחסנית על המפה: אפשר להציג אותם בשתי נקודות (למשל שני חדרים)
-  const stacks = positions.filter(p => p.stack_members >= 2);
+  const stacks = positions.filter(p => p.stack_members >= 2)
+    .sort((a, b) => Number(b.map_x2 != null) - Number(a.map_x2 != null));
 
   // הוסף מכשיר למפה, במרכז האזור שרואים עכשיו
   async function placeDevice(device) {
@@ -302,6 +313,13 @@ export default function MapPage() {
     setActive(null);
   }
 
+  async function saveRoom(device, field, value) {
+    const room = value.trim() || null;
+    if (room === (device[field] || null)) return;
+    await api.put(`/map/positions/${device.id}`, { [field]: room });
+    patchDevice(device.id, { [field]: room });
+  }
+
   function showPoint(point, x, y) {
     if (drag.current) return;
     setActive(point.key);
@@ -316,6 +334,41 @@ export default function MapPage() {
   const nameOf = (id) => deviceLabel(devices.find(d => d.id === id) || positions.find(p => p.id === id)) || String(id);
   const lines = buildMapLines(graph.edges || [], positions);
   const activeDevice = active ? pointByKey.get(active)?.device.id : null;
+
+  // כפתורי ההדגשה: אחד לכל נקודה של מתג מפוצל
+  const rooms = points.filter(p => p.unit).map(p => ({
+    key:   p.key,
+    other: p.unit === 1 ? `${p.device.id}:2` : String(p.device.id),
+    label: roomOf(p) || `${deviceLabel(p.device)} ${p.unit}`,
+  }));
+  const room = rooms.find(r => r.key === focus) || null;
+
+  // מי מחובר לנקודה (כולל דרך קו מקווקו)
+  const linkedTo = (key) => new Set(lines
+    .filter(l => !l.stack && (l.a === key || l.b === key))
+    .map(l => pointByKey.get(l.a === key ? l.b : l.a)?.device.id));
+  const inRoom   = room ? linkedTo(room.key) : null;
+  const elsewise = room ? linkedTo(room.other) : null;
+  const onlyHere = room ? new Set([...inRoom].filter(id => !elsewise.has(id))) : null;
+
+  // עמעום: מעבר עכבר על נקודה גובר על ההדגשה לפי חדר
+  const lineOpacity = (line) => {
+    if (active) {
+      const mine = line.stack ? line.ids.includes(activeDevice) : line.a === active || line.b === active;
+      return mine ? 1 : 0.15;
+    }
+    if (!room) return 1;
+    if (line.stack) return 0.35;
+    return line.a === room.key || line.b === room.key ? 1 : 0.08;
+  };
+  const pointDimmed = (point) => room && !active && point.key !== room.key && !(point.key !== room.other && inRoom.has(point.device.id));
+
+  const labels = showSpeeds && rect
+    ? placeLabels(lines.filter(l => l.label && lineOpacity(l) === 1), key => {
+        const p = pointByKey.get(key);
+        return p ? toScreen(p) : null;
+      })
+    : [];
   const hasIndirect = lines.some(l => l.via);
   const tip = tooltip && pointByKey.get(tooltip.key);
   const tipData = tip && (devices.find(d => d.id === tip.device.id) || tip.device);
@@ -397,16 +450,15 @@ export default function MapPage() {
                 if (!from || !to) return null;
                 const a = toScreen(from);
                 const b = toScreen(to);
-                const dim   = activeDevice != null && !line.ids.includes(activeDevice);
                 const width = line.stack ? 2 : (line.width || 1) + 1;
                 const color = line.stack ? '#e2e8f0' : (line.color || '#22c55e');
                 const dash  = line.stack ? '2 5' : line.via ? '8 6' : undefined;
                 return (
-                  <g key={line.key} opacity={dim ? 0.15 : 1}>
+                  <g key={line.key} opacity={lineOpacity(line)}>
                     <title>
                       {line.stack ? t('map_stack_link')
                         : line.via ? `${t('map_via')}: ${line.via.map(nameOf).join(' ← ')}`
-                        : formatBps(line.bps || 0)}
+                        : `${line.label} · ↓ ${formatBps(line.inBps)} · ↑ ${formatBps(line.outBps)} · ${line.util}%`}
                     </title>
                     <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0f172a" strokeOpacity={0.75} strokeWidth={width + 2.5} strokeDasharray={dash} strokeLinecap="round" />
                     <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={color} strokeWidth={width} strokeDasharray={dash} strokeLinecap="round" />
@@ -415,6 +467,12 @@ export default function MapPage() {
                   </g>
                 );
               })}
+              {labels.map(l => (
+                <g key={l.key} direction="ltr">
+                  <rect x={l.x - l.w / 2} y={l.y - l.h / 2} width={l.w} height={l.h} rx={4} fill="#0f172a" fillOpacity={0.9} stroke="#475569" />
+                  <text x={l.x} y={l.y} fill="#f8fafc" fontSize={10} fontWeight={700} textAnchor="middle" dominantBaseline="central">{l.text}</text>
+                </g>
+              ))}
             </svg>
           )}
 
@@ -438,7 +496,9 @@ export default function MapPage() {
             const at    = toScreen(point);
             const down  = device.status === 'down';
             const name  = deviceLabel(device);
-            const full  = unit ? `${name} · ${t('map_unit')} ${unit}` : name;
+            const where = roomOf(point);
+            const full  = unit ? `${name} · ${where || `${t('map_unit')} ${unit}`}` : name;
+            const only  = !!onlyHere?.has(device.id);
             const size  = down || unit ? 18 : 14;
             const isOn  = active === point.key;
             return (
@@ -451,6 +511,7 @@ export default function MapPage() {
                   top:       at.y,
                   transform: 'translate(-50%, -50%)',
                   zIndex:    isOn ? 4 : down ? 3 : 2,
+                  opacity:   pointDimmed(point) ? 0.35 : 1,
                 }}
               >
                 <button
@@ -473,17 +534,21 @@ export default function MapPage() {
                     width: isOn ? size + 3 : size, height: isOn ? size + 3 : size, borderRadius: '50%',
                     background: STATUS_COLOR[device.status] || '#64748b',
                     border: '2px solid #fff',
-                    boxShadow: down ? '0 0 0 4px rgba(239, 68, 68, 0.5), 0 1px 5px rgba(0, 0, 0, 0.8)' : '0 1px 5px rgba(0, 0, 0, 0.8)',
+                    boxShadow: [
+                      down && '0 0 0 4px rgba(239, 68, 68, 0.5)',
+                      only && `0 0 0 ${down ? 7 : 4}px #fbbf24`,
+                      '0 1px 5px rgba(0, 0, 0, 0.8)',
+                    ].filter(Boolean).join(', '),
                     color: '#fff', fontSize: 10, fontWeight: 800, lineHeight: 1,
                   }}>{down ? '!' : unit}</span>
                 </button>
 
-                {showNames && (
+                {(showNames || where) && (
                   <div dir="auto" style={{
                     position: 'absolute', top: 23, left: '50%', transform: 'translateX(-50%)',
                     whiteSpace: 'nowrap', padding: '1px 6px', borderRadius: 6, fontSize: 10, color: '#fff',
                     pointerEvents: 'none', ...panel,
-                  }}>{unit ? `${name} ${unit}` : name}</div>
+                  }}>{showNames ? (unit ? `${name} ${where || unit}` : name) : where}</div>
                 )}
 
                 {/* Remove button in edit mode */}
@@ -505,12 +570,16 @@ export default function MapPage() {
             );
           })}
 
-          {/* כפתורי זום */}
+          {/* סרגלים עליונים: זום ותצוגה, והדגשה לפי חדר. במסך צר הם נשברים לשתי שורות */}
+          <div style={{
+            position: 'absolute', top: 10, left: 10, right: 10, zIndex: 5, direction: 'ltr', pointerEvents: 'none',
+            display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 8,
+          }}>
           <div
             onPointerDown={e => e.stopPropagation()}
             style={{
-              position: 'absolute', top: 10, left: 10, zIndex: 5, direction: 'ltr', cursor: 'default',
-              display: 'flex', alignItems: 'center', gap: 4, padding: 4, borderRadius: 10, ...panel,
+              cursor: 'default', pointerEvents: 'auto',
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, padding: 4, borderRadius: 10, ...panel,
             }}
           >
             <button type="button" className="nm-btn nm-btn-ghost" style={{ ...toolButton, minWidth: 34 }} aria-label={t('map_zoom_out')} title={t('map_zoom_out')} onClick={() => zoomAt(0.8)}>−</button>
@@ -519,6 +588,36 @@ export default function MapPage() {
             <button type="button" className="nm-btn nm-btn-ghost" style={toolButton} onClick={fitAll}>{t('map_fit')}</button>
             <button type="button" className="nm-btn nm-btn-ghost" style={toolButton} onClick={focusSwitches} disabled={points.length === 0}>{t('map_focus')}</button>
             <button type="button" className={`nm-btn ${showNames ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={showNames} onClick={() => setShowNames(v => !v)}>{t('map_names')}</button>
+            <button type="button" className={`nm-btn ${showSpeeds ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={showSpeeds} onClick={() => setShowSpeeds(v => !v)}>{t('map_speeds')}</button>
+          </div>
+
+          {/* הדגשה לפי חדר */}
+          {rooms.length > 0 && (
+            <div
+              role="group"
+              aria-label={t('map_highlight')}
+              onPointerDown={e => e.stopPropagation()}
+              style={{
+                marginLeft: 'auto', cursor: 'default', pointerEvents: 'auto',
+                direction: document.documentElement.dir || 'rtl',
+                display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, padding: 4, borderRadius: 10, ...panel,
+              }}
+            >
+              <span style={{ color: '#cbd5e1', fontSize: 12, padding: '0 6px' }}>{t('map_highlight')}</span>
+              {[{ key: null, label: t('map_highlight_all') }, ...rooms].map(r => {
+                const on = (room?.key ?? null) === r.key;
+                return (
+                  <button key={r.key ?? 'all'} type="button" dir="auto" className={`nm-btn ${on ? 'nm-btn-primary' : 'nm-btn-ghost'}`}
+                    style={toolButton} aria-pressed={on} onClick={() => setFocus(r.key)}>{r.label}</button>
+                );
+              })}
+              {room && (
+                <div aria-live="polite" style={{ color: '#e2e8f0', fontSize: 11, padding: '2px 6px' }}>
+                  {t('map_highlight_sum', { total: inRoom.size, only: onlyHere.size })}
+                </div>
+              )}
+            </div>
+          )}
           </div>
 
           {/* מקרא */}
@@ -533,6 +632,12 @@ export default function MapPage() {
                   {t(key)}
                 </span>
               ))}
+              {room && (
+                <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', border: '3px solid #fbbf24' }} />
+                  {t('map_only_here')}
+                </span>
+              )}
               {hasIndirect && (
                 <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                   <span aria-hidden="true" style={{ width: 18, borderTop: '3px dashed #e2e8f0' }} />
@@ -557,11 +662,27 @@ export default function MapPage() {
               <>
                 <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8, color: 'var(--text-muted)' }}>{t('map_split_title')}</div>
                 {stacks.map(d => (
-                  <SideRow key={d.id} title={deviceLabel(d)} sub={t('map_units', { count: d.stack_members })}>
-                    <button className="nm-btn nm-btn-ghost" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => toggleSplit(d)}>
-                      {d.map_x2 == null ? t('map_split') : t('map_unsplit')}
-                    </button>
-                  </SideRow>
+                  <Fragment key={d.id}>
+                    <SideRow title={deviceLabel(d)} sub={t('map_units', { count: d.stack_members })}>
+                      <button className="nm-btn nm-btn-ghost" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => toggleSplit(d)}>
+                        {d.map_x2 == null ? t('map_split') : t('map_unsplit')}
+                      </button>
+                    </SideRow>
+                    {d.map_x2 != null && [['map_room', 1], ['map_room2', 2]].map(([field, unit]) => (
+                      <input
+                        key={field}
+                        className="nm-input"
+                        dir="auto"
+                        maxLength={24}
+                        defaultValue={d[field] || ''}
+                        placeholder={t('map_room_placeholder', { unit })}
+                        aria-label={`${t('map_room_placeholder', { unit })}: ${deviceLabel(d)}`}
+                        onBlur={e => saveRoom(d, field, e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                        style={{ width: '100%', marginBottom: 6, fontSize: 12, padding: '4px 8px' }}
+                      />
+                    ))}
+                  </Fragment>
                 ))}
               </>
             )}
@@ -597,7 +718,7 @@ export default function MapPage() {
           boxShadow:  '0 4px 16px rgba(0,0,0,0.3)',
         }}>
           <div style={{ fontWeight: 700, marginBottom: 4 }}>
-            {deviceLabel(tip.device)}{tip.unit ? ` · ${t('map_unit')} ${tip.unit}` : ''}
+            {deviceLabel(tip.device)}{tip.unit ? ` · ${roomOf(tip) || `${t('map_unit')} ${tip.unit}`}` : ''}
           </div>
           <div style={{ color: 'var(--text-muted)' }}>{tip.device.ip}</div>
           <div>↓ {formatBps(tipData.total_in_bps)}</div>

@@ -1,6 +1,10 @@
 // services/topology.js — בניית גרף טופולוגיה מנתוני LLDP שב-DB
 const { getDb } = require('../db/database');
 
+// ספי העומס על חיבור, באחוזים ממהירות הקו
+const LOAD_BUSY  = 60;
+const LOAD_HEAVY = 80;
+
 // קבל גרף טופולוגיה מלא
 // includeStubs: אם true — כולל עמדות קצה שאינן ב-DB (ברירת מחדל: false)
 // מחזיר { nodes, edges } בפורמט שמתאים ל-vis-network בצד הלקוח
@@ -13,11 +17,11 @@ function getTopologyGraph({ includeStubs = false } = {}) {
     FROM devices
   `).all();
 
-  // כל קשרי LLDP שנראו ב-24 שעות אחרונות
+  // כל קשרי LLDP שנראו ב-24 שעות אחרונות, עם המהירות והתעבורה של הפורט המקומי
   const links = db.prepare(`
     SELECT l.local_device_id, l.local_port_index,
            l.remote_chassis_id, l.remote_port_id, l.remote_sys_name,
-           p.if_name AS local_port_name,
+           p.if_name AS local_port_name, p.if_speed, p.in_bps, p.out_bps, p.oper_status,
            d_remote.id AS remote_device_id
     FROM lldp_links l
     LEFT JOIN ports p ON p.device_id = l.local_device_id AND p.if_index = l.local_port_index
@@ -28,22 +32,7 @@ function getTopologyGraph({ includeStubs = false } = {}) {
     WHERE l.last_seen > unixepoch() - 86400
   `).all();
 
-  // באילו יחידות של מחסנית יושב כל קשר (לשם כך המפה יכולה להציג מתג אחד בשני חדרים).
-  // נאסף משני הצדדים: הפורט המקומי אצל המדווח, ומזהה הפורט של השכן.
-  const pairMembers = new Map(); // 'a-b' -> { [deviceId]: Set(member) }
-  for (const link of links) {
-    const toId = link.remote_device_id;
-    if (!toId || toId === link.local_device_id) continue;
-    const key = [String(link.local_device_id), String(toId)].sort().join('-');
-    const entry = pairMembers.get(key) || {};
-    for (const [id, portName] of [[link.local_device_id, link.local_port_name], [toId, link.remote_port_id]]) {
-      const member = portMember(portName);
-      if (member != null) (entry[id] ||= new Set()).add(member);
-    }
-    pairMembers.set(key, entry);
-  }
-
-  // metrics נוכחיות לצביעת הצמתים
+  // metrics נוכחיות, לפרטי הצומת
   const latestMetrics = db.prepare(`
     SELECT m.device_id, m.total_in_bps, m.total_out_bps, m.cpu_pct
     FROM metrics m
@@ -65,52 +54,8 @@ function getTopologyGraph({ includeStubs = false } = {}) {
     }
   }
 
-  // בנה nodes
-  const nodes = devices.map(d => {
-    const m = metricsMap[d.id] || {};
-    const maxBps = getDeviceMaxBps(d.id);
-    const utilIn  = maxBps ? (m.total_in_bps  || 0) / maxBps * 100 : 0;
-    const utilOut = maxBps ? (m.total_out_bps || 0) / maxBps * 100 : 0;
-    const util    = Math.max(utilIn, utilOut);
-
-    let color = '#22c55e'; // ירוק — OK
-    if (d.status === 'down') color = '#ef4444'; // אדום — DOWN
-    else if (util > 80)      color = '#ef4444'; // אדום — עומס גבוה
-    else if (util > 60)      color = '#f97316'; // כתום — עומס בינוני
-
-    // ריכוז = מכשיר שמחובר ל-2+ ציודים מנוטרים
-    const connCount     = deviceEdgeCount[d.id] || 0;
-    const isConcentrator = connCount >= 2;
-
-    const name  = d.name || d.sys_name || d.ip;
-    const label = name +
-                  (name !== d.ip ? `\n${d.ip}` : '') +
-                  (isConcentrator ? '\n(ריכוז)' : '');
-
-    return {
-      id:              d.id,
-      label,
-      name,
-      ip:              d.ip,
-      sys_name:        d.sys_name || '',
-      title:           `${d.ip}\n${d.sys_descr || ''}`,
-      color:           { background: color, border: isConcentrator ? '#facc15' : color },
-      borderWidth:     isConcentrator ? 3 : 2,
-      font:            { color: '#ffffff' },
-      shape:           'box',
-      status:          d.status,
-      util:            Math.round(util),
-      in_bps:          m.total_in_bps  || 0,
-      out_bps:         m.total_out_bps || 0,
-      cpu_pct:         m.cpu_pct       || 0,
-      isConcentrator,
-      connCount,
-    };
-  });
-
-  // בנה edges + stub nodes לשכנים לא מזוהים
-  const edges     = [];
-  const seen      = new Set();
+  // קבץ את הדיווחים לפי זוג מכשירים, ובתוך כל זוג לפי הצד המדווח ולפי הפורט שלו
+  const pairs     = new Map(); // 'a-b' -> { from, to, sides: Map(reporterId -> Map(portIndex -> row)) }
   const stubNodes = new Map(); // chassis_id -> stub node
 
   for (const link of links) {
@@ -140,40 +85,75 @@ function getTopologyGraph({ includeStubs = false } = {}) {
     if (!toId) continue;
 
     // מנע כפילויות דו-כיווניות
-    const edgeKey = [String(fromId), String(toId)].sort().join('-');
-    if (seen.has(edgeKey)) continue;
-    seen.add(edgeKey);
+    const key  = [String(fromId), String(toId)].sort().join('-');
+    const pair = pairs.get(key) || { from: fromId, to: toId, sides: new Map() };
+    if (!pair.sides.has(fromId)) pair.sides.set(fromId, new Map());
+    pair.sides.get(fromId).set(link.local_port_index, link);
+    pairs.set(key, pair);
+  }
 
-    // בחר עובי ורוחב לפי bandwidth
-    const mFrom = metricsMap[fromId] || {};
-    const totalBps = (mFrom.total_in_bps || 0) + (mFrom.total_out_bps || 0);
-    const maxBps   = getDeviceMaxBps(fromId);
-    const util     = maxBps ? totalBps / maxBps * 100 : 0;
+  // בנה edges: צבע הקו לפי העומס על הפורטים של החיבור עצמו
+  const status    = new Map(devices.map(d => [d.id, d.status]));
+  const nodeUtil  = new Map(); // העומס בחיבור העמוס ביותר של כל מכשיר
+  const edges     = [];
+  for (const { from, to, sides } of pairs.values()) {
+    const physical = physicalLinks(sides, from, status);
+    const load     = loadOf(physical);
+    for (const id of [from, to]) nodeUtil.set(id, Math.max(nodeUtil.get(id) || 0, load.util));
 
-    let edgeColor = '#22c55e';
-    let width     = 1;
-    if (typeof fromId === 'number') {
-      if (util > 80) { edgeColor = '#ef4444'; width = 4; }
-      else if (util > 60) { edgeColor = '#f97316'; width = 2; }
-      else if (totalBps > 500e6) { edgeColor = '#f97316'; width = 2; }
-    } else {
-      edgeColor = '#6b7280';
-    }
-
-    const members = pairMembers.get(edgeKey) || {};
     edges.push({
-      id:     `${fromId}-${toId}`,
-      from:   fromId,
-      to:     toId,
-      fromMembers: [...(members[fromId] || [])].sort((x, y) => x - y),
-      toMembers:   [...(members[toId]   || [])].sort((x, y) => x - y),
-      color:  { color: edgeColor, hover: '#ffffff' },
-      width,
-      title:  formatBps(totalBps),
-      bps:    totalBps,
-      dashes: typeof toId === 'string',
+      id:     `${from}-${to}`,
+      from,
+      to,
+      links:  physical,
+      color:  { color: load.color, hover: '#ffffff' },
+      width:  load.width,
+      util:   load.util,
+      title:  [speedText(physical), formatBps(load.bps), load.speed ? `${load.util}%` : ''].filter(Boolean).join(' · '),
+      bps:    load.bps,
+      dashes: typeof to === 'string',
     });
   }
+
+  // בנה nodes
+  const nodes = devices.map(d => {
+    const m    = metricsMap[d.id] || {};
+    const util = nodeUtil.get(d.id) || 0;
+
+    let color = '#22c55e'; // ירוק — OK
+    if (d.status === 'down') color = '#ef4444'; // אדום — DOWN
+    else if (util > LOAD_HEAVY) color = '#ef4444'; // אדום — חיבור עמוס מאוד
+    else if (util > LOAD_BUSY)  color = '#f97316'; // כתום — חיבור עמוס
+
+    // ריכוז = מכשיר שמחובר ל-2+ ציודים מנוטרים
+    const connCount     = deviceEdgeCount[d.id] || 0;
+    const isConcentrator = connCount >= 2;
+
+    const name  = d.name || d.sys_name || d.ip;
+    const label = name +
+                  (name !== d.ip ? `\n${d.ip}` : '') +
+                  (isConcentrator ? '\n(ריכוז)' : '');
+
+    return {
+      id:              d.id,
+      label,
+      name,
+      ip:              d.ip,
+      sys_name:        d.sys_name || '',
+      title:           `${d.ip}\n${d.sys_descr || ''}`,
+      color:           { background: color, border: isConcentrator ? '#facc15' : color },
+      borderWidth:     isConcentrator ? 3 : 2,
+      font:            { color: '#ffffff' },
+      shape:           'box',
+      status:          d.status,
+      util,
+      in_bps:          m.total_in_bps  || 0,
+      out_bps:         m.total_out_bps || 0,
+      cpu_pct:         m.cpu_pct       || 0,
+      isConcentrator,
+      connCount,
+    };
+  });
 
   // הוסף stub nodes לרשימה (רק אם includeStubs)
   if (includeStubs) nodes.push(...stubNodes.values());
@@ -181,21 +161,61 @@ function getTopologyGraph({ includeStubs = false } = {}) {
   return { nodes, edges };
 }
 
+// החיבורים הפיזיים בין שני מכשירים. כל צד מדווח על הפורטים שלו, ולכן לוקחים צד אחד בלבד כדי לא לספור
+// כל כבל פעמיים: צד שמגיב, שמדווח על יותר פורטים, ושמות הפורטים שלו מגלים יותר יחידות.
+// in ו-out הם מנקודת המבט של fromId.
+function physicalLinks(sides, fromId, status) {
+  let best = null;
+  for (const [reporter, ports] of sides) {
+    const stale = status.get(reporter) === 'down'; // מתג שלא מגיב: התעבורה שנשמרה ישנה
+    const list  = [...ports.values()].map(row => {
+      const mine   = portMember(row.local_port_name);
+      const theirs = portMember(row.remote_port_id);
+      const speed  = row.oper_status === 'down' ? 0 : row.if_speed || 0;
+      const inBps  = stale ? 0 : row.in_bps  || 0;
+      const outBps = stale ? 0 : row.out_bps || 0;
+      return reporter === fromId
+        ? { fromUnit: mine, toUnit: theirs, speed, in: inBps, out: outBps }
+        : { fromUnit: theirs, toUnit: mine, speed, in: outBps, out: inBps };
+    });
+    const units = list.reduce((n, l) => n + (l.fromUnit != null) + (l.toUnit != null), 0);
+    const score = (stale ? 0 : 1e6) + list.length * 1000 + units;
+    if (!best || score > best.score) best = { score, list };
+  }
+  return best ? best.list : [];
+}
+
+// עומס של חיבור: התעבורה בכיוון העמוס יותר, ביחס למהירות הפורטים של החיבור (קו מלא דו-כיווני).
+// אותם ספים גם במפה (frontend/src/lib/mapLines.js).
+function loadOf(list) {
+  const total = field => list.reduce((sum, l) => sum + l[field], 0);
+  const speed = total('speed');
+  const inBps = total('in');
+  const outBps = total('out');
+  const util  = speed ? Math.min(100, Math.round((Math.max(inBps, outBps) / speed) * 100)) : 0;
+  const color = util > LOAD_HEAVY ? '#ef4444' : util > LOAD_BUSY ? '#f97316' : '#22c55e';
+  const width = util > LOAD_HEAVY ? 4 : util > LOAD_BUSY ? 2 : 1;
+  return { speed, bps: inBps + outBps, util, color, width };
+}
+
+// "10G", ‏"2×10G", ‏"10G+1G"
+function speedText(list) {
+  const count = new Map();
+  for (const l of list) if (l.speed) count.set(l.speed, (count.get(l.speed) || 0) + 1);
+  return [...count.entries()]
+    .sort((a, b) => b[0] - a[0])
+    .map(([speed, n]) => {
+      const one = speed >= 1e9 ? `${+(speed / 1e9).toFixed(1)}G` : `${Math.round(speed / 1e6)}M`;
+      return n > 1 ? `${n}×${one}` : one;
+    })
+    .join('+');
+}
+
 // עזר: מספר היחידה במחסנית לפי שם הפורט. "Ten-GigabitEthernet2/0/0/5" הוא יחידה 2, "1/1" הוא יחידה 1.
 // מזהה מספרי בלי לוכסן (כמו "26") לא אומר כלום על היחידה.
 function portMember(name) {
   const m = /(\d+)(?:\/[A-Za-z]?\d+){1,3}$/.exec(String(name || '').trim());
   return m ? Number(m[1]) : null;
-}
-
-// עזר: מהירות מקסימלית של מכשיר
-function getDeviceMaxBps(deviceId) {
-  const db = getDb();
-  const row = db.prepare(`
-    SELECT MAX(if_speed) as max_speed FROM ports
-    WHERE device_id = ? AND oper_status = 'up'
-  `).get(deviceId);
-  return row?.max_speed || 1e9; // ברירת מחדל 1Gbps
 }
 
 // עזר: פורמט bps ל-"12.5 Mbps"

@@ -2,6 +2,23 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.9] — 2026-12-27
+
+### Fixed
+- **Link colours now show the load of the link itself**, on the network map and the topology screen. Until now the
+  colour came from the traffic of the whole switch at one end (all its ports, both directions) against its fastest
+  port, and anything over 500 Mbps was orange, so a nearly idle link could show orange or red. Load is now the
+  traffic on the ports of that link, in the busier direction, divided by their speed: orange over 60%, red over 80%.
+  In the topology a switch takes the colour of its busiest link.
+- The load legend of the topology screen showed its comparison signs reversed in Hebrew.
+
+### Added
+- **Line speeds on the map**, with a button next to the names button. Parallel cables show as one line (2×10G).
+- **Highlight by room** for a switch shown as two points: only what connects to that point stays bright, and a ring
+  marks switches that connect to that room only. Each point can be given a room name.
+- Hovering a link shows its speed, traffic in each direction and load. Hovering one of the two points of a split
+  switch highlights only the links of that point.
+
 ## [1.18.8] — 2026-12-25
 
 ### Added

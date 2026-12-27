@@ -187,7 +187,7 @@ export default function TopologyPage() {
             ].map(l => (
               <div key={l.label} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <div style={{ width: 20, height: 4, background: l.color, borderRadius: 2 }} />
-                <span style={{ color: 'var(--text-muted)' }}>{l.label}</span>
+                <span dir="ltr" style={{ color: 'var(--text-muted)' }}>{l.label}</span>
               </div>
             ))}
           </div>

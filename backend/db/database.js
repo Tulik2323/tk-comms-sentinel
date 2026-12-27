@@ -359,6 +359,10 @@ async function initDb() {
   try { _sqlDb.exec('ALTER TABLE devices ADD COLUMN map_x2 REAL'); } catch (_) {}
   try { _sqlDb.exec('ALTER TABLE devices ADD COLUMN map_y2 REAL'); } catch (_) {}
 
+  // שם החדר של כל נקודה (למשל DR), לכפתורי ההדגשה במפה
+  try { _sqlDb.exec('ALTER TABLE devices ADD COLUMN map_room TEXT'); } catch (_) {}
+  try { _sqlDb.exec('ALTER TABLE devices ADD COLUMN map_room2 TEXT'); } catch (_) {}
+
   // force=1: הקטגוריה של ה-VLAN גוברת גם על מכשירים שסווגו אוטומטית (ולא רק על Unknown).
   try { _sqlDb.exec('ALTER TABLE vlan_names ADD COLUMN force INTEGER DEFAULT 0'); } catch (_) {}
 

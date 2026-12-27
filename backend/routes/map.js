@@ -72,7 +72,7 @@ router.delete('/image', requireAdmin, (req, res) => {
 router.get('/positions', requireAuth, (req, res) => {
   const db      = getDb();
   const devices = db.prepare(`
-    SELECT id, name, ip, status, sys_name, stack_members, map_x, map_y, map_x2, map_y2
+    SELECT id, name, ip, status, sys_name, stack_members, map_x, map_y, map_x2, map_y2, map_room, map_room2
     FROM devices
     WHERE map_x IS NOT NULL AND map_y IS NOT NULL
   `).all();
@@ -90,7 +90,7 @@ router.put('/positions/:deviceId', requireAdmin, (req, res) => {
     if (body[kx] === null && body[ky] === null) {
       set[kx] = null;
       set[ky] = null;
-      if (kx === 'map_x') { set.map_x2 = null; set.map_y2 = null; }
+      if (kx === 'map_x') { set.map_x2 = null; set.map_y2 = null; set.map_room = null; set.map_room2 = null; }
       continue;
     }
     const x = Number(body[kx]);
@@ -100,6 +100,13 @@ router.put('/positions/:deviceId', requireAdmin, (req, res) => {
     }
     set[kx] = x;
     set[ky] = y;
+  }
+
+  // שם חדר לנקודה: טקסט קצר, ריק מוחק
+  for (const key of ['map_room', 'map_room2']) {
+    if (body[key] === undefined) continue;
+    if (body[key] !== null && typeof body[key] !== 'string') return res.status(400).json({ error: `${key} חייב להיות טקסט` });
+    set[key] = String(body[key] || '').trim().slice(0, 24) || null;
   }
 
   const columns = Object.keys(set); // שמות קבועים מהרשימה למעלה, לא מהבקשה
