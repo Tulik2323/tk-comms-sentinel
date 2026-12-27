@@ -6,7 +6,7 @@ import { useAuth } from '../hooks/useAuth';
 import { formatBps } from '../lib/api';
 import api from '../lib/api';
 import { deviceLabel } from '../lib/deviceLabel';
-import { buildMapLines } from '../lib/mapLines';
+import { buildMapLines, lineText } from '../lib/mapLines';
 import { placeLabels } from '../lib/mapLabels';
 import { useTopology } from '../hooks/useTopology';
 
@@ -18,6 +18,7 @@ const FOCUS_MAX = 4;    // "התמקד במתגים" לא מגדיל יותר מ
 const VIEW_KEY  = 'tkcs.map.view';
 const NAMES_KEY = 'tkcs.map.names';
 const SPEEDS_KEY = 'tkcs.map.speeds';
+const LOAD_KEY   = 'tkcs.map.load';
 const STATUS_COLOR = { up: '#16a34a', down: '#dc2626' };
 const LEGEND    = [['#22c55e', 'map_link_ok'], ['#f97316', 'map_link_busy'], ['#ef4444', 'map_link_heavy']];
 
@@ -71,6 +72,7 @@ export default function MapPage() {
   const [view,       setView]       = useState(loadView);
   const [showNames,  setShowNames]  = useState(() => loadFlag(NAMES_KEY));
   const [showSpeeds, setShowSpeeds] = useState(() => loadFlag(SPEEDS_KEY));
+  const [showLoad,   setShowLoad]   = useState(() => loadFlag(LOAD_KEY));
   const [focus,      setFocus]      = useState(null);      // נקודה של מתג מפוצל שהחיבורים אליה מודגשים
   const [positions,  setPositions]  = useState([]);
   const [devices,    setDevices]    = useState([]);
@@ -100,9 +102,10 @@ export default function MapPage() {
     api.get('/map/positions').then(r => setPositions(r.data)).catch(() => {});
     api.get('/devices').then(r => setDevices(r.data)).catch(() => {});
 
-    // רענן מיקומים כל 30 שניות (לא באמצע גרירה)
+    // רענן מיקומים ומצב כל 30 שניות (לא באמצע גרירה)
     const iv = setInterval(() => {
       api.get('/map/positions').then(r => { if (!drag.current) setPositions(r.data); }).catch(() => {});
+      api.get('/devices').then(r => setDevices(r.data)).catch(() => {});
     }, 30000);
     return () => clearInterval(iv);
   }, [loadImage]);
@@ -122,8 +125,9 @@ export default function MapPage() {
     try {
       localStorage.setItem(NAMES_KEY, showNames ? '1' : '0');
       localStorage.setItem(SPEEDS_KEY, showSpeeds ? '1' : '0');
+      localStorage.setItem(LOAD_KEY, showLoad ? '1' : '0');
     } catch { /* אחסון חסום */ }
-  }, [showNames, showSpeeds]);
+  }, [showNames, showSpeeds, showLoad]);
 
   // גודל התמונה בזום 1. בלי תמונה, כל השטח.
   let base = null;
@@ -363,13 +367,24 @@ export default function MapPage() {
   };
   const pointDimmed = (point) => room && !active && point.key !== room.key && !(point.key !== room.other && inRoom.has(point.device.id));
 
-  const labels = showSpeeds && rect
-    ? placeLabels(lines.filter(l => l.label && lineOpacity(l) === 1), key => {
+  const textOptions = { speeds: showSpeeds, load: showLoad, downText: t('map_link_down') };
+  const labels = rect
+    ? placeLabels(lines.filter(l => lineOpacity(l) === 1).map(l => ({ ...l, text: lineText(l, textOptions) })).filter(l => l.text), key => {
         const p = pointByKey.get(key);
         return p ? toScreen(p) : null;
       })
     : [];
   const hasIndirect = lines.some(l => l.via);
+  const hasDown     = lines.some(l => l.down);
+  const hasPartial  = lines.some(l => l.partial);
+  // הטקסט שמוצג בריחוף על קו
+  const lineTitle = (line) => {
+    if (line.stack) return t('map_stack_link');
+    if (line.via) return `${line.down ? `${t('map_link_down')} · ` : ''}${t('map_via')}: ${line.via.map(nameOf).join(' ← ')}`;
+    if (line.down) return t('map_link_down');
+    const data = `${line.label} · ↓ ${formatBps(line.inBps)} · ↑ ${formatBps(line.outBps)} · ${line.util}%`;
+    return line.partial ? `${t('map_link_partial', { down: line.downCount, total: line.count })} · ${data}` : data;
+  };
   const tip = tooltip && pointByKey.get(tooltip.key);
   const tipData = tip && (devices.find(d => d.id === tip.device.id) || tip.device);
 
@@ -452,14 +467,10 @@ export default function MapPage() {
                 const b = toScreen(to);
                 const width = line.stack ? 2 : (line.width || 1) + 1;
                 const color = line.stack ? '#e2e8f0' : (line.color || '#22c55e');
-                const dash  = line.stack ? '2 5' : line.via ? '8 6' : undefined;
+                const dash  = line.stack ? '2 5' : line.via ? '8 6' : line.down || line.partial ? '5 7' : undefined;
                 return (
                   <g key={line.key} opacity={lineOpacity(line)}>
-                    <title>
-                      {line.stack ? t('map_stack_link')
-                        : line.via ? `${t('map_via')}: ${line.via.map(nameOf).join(' ← ')}`
-                        : `${line.label} · ↓ ${formatBps(line.inBps)} · ↑ ${formatBps(line.outBps)} · ${line.util}%`}
-                    </title>
+                    <title>{lineTitle(line)}</title>
                     <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0f172a" strokeOpacity={0.75} strokeWidth={width + 2.5} strokeDasharray={dash} strokeLinecap="round" />
                     <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={color} strokeWidth={width} strokeDasharray={dash} strokeLinecap="round" />
                     {/* אזור ריחוף רחב, כדי שיהיה קל לעמוד על קו דק */}
@@ -469,7 +480,7 @@ export default function MapPage() {
               })}
               {labels.map(l => (
                 <g key={l.key} direction="ltr">
-                  <rect x={l.x - l.w / 2} y={l.y - l.h / 2} width={l.w} height={l.h} rx={4} fill="#0f172a" fillOpacity={0.9} stroke="#475569" />
+                  <rect x={l.x - l.w / 2} y={l.y - l.h / 2} width={l.w} height={l.h} rx={4} fill={l.fault ? '#7f1d1d' : '#0f172a'} fillOpacity={0.92} stroke={l.fault ? '#ef4444' : '#475569'} />
                   <text x={l.x} y={l.y} fill="#f8fafc" fontSize={10} fontWeight={700} textAnchor="middle" dominantBaseline="central">{l.text}</text>
                 </g>
               ))}
@@ -589,6 +600,7 @@ export default function MapPage() {
             <button type="button" className="nm-btn nm-btn-ghost" style={toolButton} onClick={focusSwitches} disabled={points.length === 0}>{t('map_focus')}</button>
             <button type="button" className={`nm-btn ${showNames ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={showNames} onClick={() => setShowNames(v => !v)}>{t('map_names')}</button>
             <button type="button" className={`nm-btn ${showSpeeds ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={showSpeeds} onClick={() => setShowSpeeds(v => !v)}>{t('map_speeds')}</button>
+            <button type="button" className={`nm-btn ${showLoad ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={showLoad} onClick={() => setShowLoad(v => !v)}>{t('map_load')}</button>
           </div>
 
           {/* הדגשה לפי חדר */}
@@ -623,12 +635,18 @@ export default function MapPage() {
           {/* מקרא */}
           {lines.length > 0 && (
             <div style={{
-              position: 'absolute', bottom: 10, left: 10, zIndex: 5, display: 'flex', gap: 12,
+              position: 'absolute', bottom: 10, left: 10, zIndex: 5, display: 'flex', gap: 12, flexWrap: 'wrap', maxWidth: 'calc(100% - 40px)',
               padding: '5px 10px', borderRadius: 8, fontSize: 11, color: '#e2e8f0', ...panel,
             }}>
               {LEGEND.map(([color, key]) => (
                 <span key={key} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                   <span aria-hidden="true" style={{ width: 16, height: 3, borderRadius: 2, background: color }} />
+                  {t(key)}
+                </span>
+              ))}
+              {[hasDown && ['#ef4444', 'map_legend_down'], hasPartial && ['#f97316', 'map_legend_partial']].filter(Boolean).map(([color, key]) => (
+                <span key={key} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <span aria-hidden="true" style={{ width: 18, borderTop: `3px dashed ${color}` }} />
                   {t(key)}
                 </span>
               ))}

@@ -2,6 +2,18 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.10] — 2026-12-27
+
+### Fixed
+- **A disconnected link is no longer drawn green.** When a cable between two switches went down, its line stayed
+  green with 0% load for up to a day and then vanished. It is now a red dashed line marked as down, on the network
+  map and in the topology. When only some of the cables of a bundle are down, the line is orange and dashed, with
+  the count. A line with no current report is grey.
+- The traffic figures in the map tooltip were read once when the page opened and were never refreshed.
+
+### Added
+- **Load button on the map**: writes on each line its current traffic and share of the line speed.
+
 ## [1.18.9] — 2026-12-27
 
 ### Fixed

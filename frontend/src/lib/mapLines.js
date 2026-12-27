@@ -15,11 +15,37 @@ function loadOf(links) {
   const inBps = total('in');
   const outBps = total('out');
   const util  = speed ? Math.min(100, Math.round((Math.max(inBps, outBps) / speed) * 100)) : 0;
+  const count     = links.length;
+  const downCount = links.filter(l => l.down).length;
+  const down      = count > 0 && downCount === count;
+  const partial   = downCount > 0 && !down;
+  const stale     = count > 0 && links.every(l => l.stale);   // אין דיווח עדכני על הקו
+  let color = util > LOAD_HEAVY ? '#ef4444' : util > LOAD_BUSY ? '#f97316' : '#22c55e';
+  if (stale) color = '#94a3b8';
+  if (partial && util <= LOAD_HEAVY) color = '#f97316';
+  if (down) color = '#ef4444';
   return {
-    speed, util, inBps, outBps,
-    color: util > LOAD_HEAVY ? '#ef4444' : util > LOAD_BUSY ? '#f97316' : '#22c55e',
-    width: util > LOAD_HEAVY ? 4 : util > LOAD_BUSY ? 2 : 1,
+    speed, util, inBps, outBps, count, downCount, down, partial, stale, color,
+    width: down ? 3 : util > LOAD_HEAVY ? 4 : util > LOAD_BUSY ? 2 : 1,
   };
+}
+
+// תעבורה בקיצור לכיתוב על קו
+const shortBps = bps => (bps >= 1e9 ? `${+(bps / 1e9).toFixed(1)}G` : bps >= 1e6 ? `${Math.round(bps / 1e6)}M`
+  : bps >= 1e3 ? `${Math.round(bps / 1e3)}K` : '0');
+
+// מה כתוב על הקו. ניתוק נכתב תמיד; מהירות ועומס לפי הכפתורים
+export function lineText(line, { speeds, load, downText }) {
+  if (line.stack || line.via) return '';
+  if (line.down) return `✕ ${downText}`;
+  const parts = [];
+  if (line.partial) parts.push(`✕ ${line.downCount}/${line.count}`);
+  if (speeds && line.speed) parts.push(line.label);
+  if (load && line.speed && !line.stale) {
+    const busiest = Math.max(line.inBps, line.outBps);
+    parts.push(`${shortBps(busiest)} ${line.util || (busiest ? '<1' : 0)}%`);
+  }
+  return parts.join(' · ');
 }
 
 // "10G", ‏"2×10G", ‏"10G+1G"
@@ -52,17 +78,18 @@ export function buildMapLines(edges, positions) {
   const direct = new Set();   // מתגים שיש להם קשר ישיר למתג אחר שעל המפה
 
   const links = new Map();    // id -> [{ to, mine, theirs }]
-  const link  = (from, to, mine, theirs) => {
+  const link  = (from, to, mine, theirs, down) => {
     if (!links.has(from)) links.set(from, []);
-    links.get(from).push({ to, mine, theirs });
+    links.get(from).push({ to, mine, theirs, down });
   };
 
   for (const e of edges) {
     const physical    = e.links || [];
     const fromMembers = unitsOf(physical, 'fromUnit');
     const toMembers   = unitsOf(physical, 'toUnit');
-    link(e.from, e.to, fromMembers, toMembers);
-    link(e.to, e.from, toMembers, fromMembers);
+    const down = physical.length > 0 && physical.every(l => l.down);
+    link(e.from, e.to, fromMembers, toMembers, down);
+    link(e.to, e.from, toMembers, fromMembers, down);
     if (e.from === e.to || !placed.has(e.from) || !placed.has(e.to)) continue;
 
     // קו אחד לכל זוג נקודות: כמה כבלים בין אותן נקודות מתאחדים לקו אחד
@@ -86,21 +113,23 @@ export function buildMapLines(edges, positions) {
 
     // חיפוש לרוחב דרך מתגים שלא על המפה, עד המתג הראשון שעל המפה
     const seen = new Set([start]);
-    let level = [{ id: start, path: [], first: null }];
+    let level = [{ id: start, path: [], first: null, down: false }];
     let best  = null;
     for (let hop = 0; hop < MAX_HOPS && level.length && !best; hop++) {
       const next = [];
       for (const node of level) {
         for (const l of links.get(node.id) || []) {
           const first = node.first || l.mine;
+          const down  = node.down || l.down;
           if (placed.has(l.to)) {
             if (l.to === start || !node.path.length) continue;
-            // כמה אפשרויות באותו מרחק: המתג עם הכי הרבה קשרים (ליבת הרשת)
+            // כמה אפשרויות באותו מרחק: קודם דרך תקינה, ואז המתג עם הכי הרבה קשרים (ליבת הרשת)
             const degree = (links.get(l.to) || []).length;
-            if (!best || degree > best.degree) best = { to: l.to, degree, path: node.path, first, last: l.theirs };
+            const better = !best || (best.down && !down) || (best.down === down && degree > best.degree);
+            if (better) best = { to: l.to, degree, path: node.path, first, last: l.theirs, down };
           } else if (!seen.has(l.to)) {
             seen.add(l.to);
-            next.push({ id: l.to, path: [...node.path, l.to], first });
+            next.push({ id: l.to, path: [...node.path, l.to], first, down });
           }
         }
       }
@@ -113,7 +142,8 @@ export function buildMapLines(edges, positions) {
     done.add(pair);
     for (const a of pointKeys(placed.get(start), best.first)) {
       for (const b of pointKeys(placed.get(best.to), best.last)) {
-        lines.push({ key: `via-${a}-${b}`, a, b, ids: [start, best.to], via: best.path, color: '#e2e8f0', width: 1 });
+        lines.push({ key: `via-${a}-${b}`, a, b, ids: [start, best.to], via: best.path, down: best.down,
+          color: best.down ? '#ef4444' : '#e2e8f0', width: best.down ? 2 : 1 });
       }
     }
   }
@@ -123,5 +153,7 @@ export function buildMapLines(edges, positions) {
     if (p.map_x2 != null) lines.push({ key: `stack-${p.id}`, a: String(p.id), b: `${p.id}:2`, ids: [p.id], stack: true });
   }
 
-  return lines;
+  // קווים תקולים מצוירים אחרונים, כדי שקו אחר לא יסתיר אותם
+  const fault = l => (l.down || l.partial ? 1 : 0);
+  return lines.sort((a, b) => fault(a) - fault(b));
 }

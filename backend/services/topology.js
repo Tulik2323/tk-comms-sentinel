@@ -5,6 +5,9 @@ const { getDb } = require('../db/database');
 const LOAD_BUSY  = 60;
 const LOAD_HEAVY = 80;
 
+// מצבי פורט שמשמעותם שהכבל לא עובד
+const DOWN_STATES = new Set(['down', 'lowerLayerDown', 'notPresent']);
+
 // קבל גרף טופולוגיה מלא
 // includeStubs: אם true — כולל עמדות קצה שאינן ב-DB (ברירת מחדל: false)
 // מחזיר { nodes, edges } בפורמט שמתאים ל-vis-network בצד הלקוח
@@ -109,9 +112,11 @@ function getTopologyGraph({ includeStubs = false } = {}) {
       color:  { color: load.color, hover: '#ffffff' },
       width:  load.width,
       util:   load.util,
-      title:  [speedText(physical), formatBps(load.bps), load.speed ? `${load.util}%` : ''].filter(Boolean).join(' · '),
+      title:  [load.downCount ? `✕ ${load.downCount}/${physical.length} DOWN` : '', speedText(physical),
+        load.down ? '' : formatBps(load.bps), load.speed ? `${load.util}%` : ''].filter(Boolean).join(' · '),
       bps:    load.bps,
-      dashes: typeof to === 'string',
+      down:   load.down,
+      dashes: load.downCount > 0 || typeof to === 'string',
     });
   }
 
@@ -171,12 +176,14 @@ function physicalLinks(sides, fromId, status) {
     const list  = [...ports.values()].map(row => {
       const mine   = portMember(row.local_port_name);
       const theirs = portMember(row.remote_port_id);
-      const speed  = row.oper_status === 'down' ? 0 : row.if_speed || 0;
-      const inBps  = stale ? 0 : row.in_bps  || 0;
-      const outBps = stale ? 0 : row.out_bps || 0;
+      const broken = DOWN_STATES.has(row.oper_status);
+      const down   = broken && !stale;
+      const speed  = broken ? 0 : row.if_speed || 0;
+      const inBps  = stale || broken ? 0 : row.in_bps  || 0;
+      const outBps = stale || broken ? 0 : row.out_bps || 0;
       return reporter === fromId
-        ? { fromUnit: mine, toUnit: theirs, speed, in: inBps, out: outBps }
-        : { fromUnit: theirs, toUnit: mine, speed, in: outBps, out: inBps };
+        ? { fromUnit: mine, toUnit: theirs, speed, in: inBps, out: outBps, down, stale }
+        : { fromUnit: theirs, toUnit: mine, speed, in: outBps, out: inBps, down, stale };
     });
     const units = list.reduce((n, l) => n + (l.fromUnit != null) + (l.toUnit != null), 0);
     const score = (stale ? 0 : 1e6) + list.length * 1000 + units;
@@ -186,16 +193,21 @@ function physicalLinks(sides, fromId, status) {
 }
 
 // עומס של חיבור: התעבורה בכיוון העמוס יותר, ביחס למהירות הפורטים של החיבור (קו מלא דו-כיווני).
-// אותם ספים גם במפה (frontend/src/lib/mapLines.js).
+// אותם ספים וכללי ניתוק גם במפה (frontend/src/lib/mapLines.js).
 function loadOf(list) {
   const total = field => list.reduce((sum, l) => sum + l[field], 0);
   const speed = total('speed');
   const inBps = total('in');
   const outBps = total('out');
   const util  = speed ? Math.min(100, Math.round((Math.max(inBps, outBps) / speed) * 100)) : 0;
-  const color = util > LOAD_HEAVY ? '#ef4444' : util > LOAD_BUSY ? '#f97316' : '#22c55e';
-  const width = util > LOAD_HEAVY ? 4 : util > LOAD_BUSY ? 2 : 1;
-  return { speed, bps: inBps + outBps, util, color, width };
+  const downCount = list.filter(l => l.down).length;
+  const down  = list.length > 0 && downCount === list.length;
+  let color = util > LOAD_HEAVY ? '#ef4444' : util > LOAD_BUSY ? '#f97316' : '#22c55e';
+  if (list.length > 0 && list.every(l => l.stale)) color = '#94a3b8';   // אין דיווח עדכני
+  if (downCount && util <= LOAD_HEAVY) color = '#f97316';              // חלק מהכבלים מנותקים
+  if (down) color = '#ef4444';
+  const width = down ? 3 : util > LOAD_HEAVY ? 4 : util > LOAD_BUSY ? 2 : 1;
+  return { speed, bps: inBps + outBps, util, color, width, down, downCount };
 }
 
 // "10G", ‏"2×10G", ‏"10G+1G"
