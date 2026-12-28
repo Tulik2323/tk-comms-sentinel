@@ -16,9 +16,9 @@ function Section({ title, children }) {
 }
 
 // סוגי ההתראות שאפשר לבחור לטלגרם (חייב להתאים ל-KINDS ב-backend/services/telegram.js)
-const TG_KINDS = ['device_down', 'device_up', 'path_outage', 'device_bandwidth', 'cpu', 'mem', 'port_bandwidth'];
+const TG_KINDS = ['device_down', 'device_up', 'link_down', 'link_up', 'path_outage', 'device_bandwidth', 'cpu', 'mem', 'port_bandwidth'];
 // מה שהמייל קיבל לפני שאפשר היה לבחור — ברירת המחדל כש-email_types לא נשמר מעולם (כמו EMAIL_DEFAULT_KINDS ב-backend)
-const EMAIL_DEFAULT_KINDS = ['device_down', 'device_bandwidth', 'cpu', 'mem', 'port_bandwidth'];
+const EMAIL_DEFAULT_KINDS = ['device_down', 'link_down', 'device_bandwidth', 'cpu', 'mem', 'port_bandwidth'];
 
 // הגדרה שלא נשמרה מעולם שווה לערך ריק, חוץ מרשימות הסוגים: אצלן "לא נשמר" פירושו ברירת המחדל, ו"ריק" פירושו אף סוג
 const UNSET_MEANS = { telegram_types: TG_KINDS.join(','), email_types: EMAIL_DEFAULT_KINDS.join(',') };

@@ -10,7 +10,7 @@ const { getDb, getSetting } = require('../db/database');
 const { decrypt } = require('./secrets');
 
 // סוגי ההתראות שאפשר לבחור. המפתח נשמר ב-telegram_types (רשימה מופרדת בפסיקים).
-const KINDS = ['device_down', 'device_up', 'path_outage', 'device_bandwidth', 'cpu', 'mem', 'port_bandwidth'];
+const KINDS = ['device_down', 'device_up', 'link_down', 'link_up', 'path_outage', 'device_bandwidth', 'cpu', 'mem', 'port_bandwidth'];
 const DEFAULT_PORT_MIN = 15;
 
 const BACKOFF_MS = 5 * 60 * 1000;

@@ -12,7 +12,7 @@ import { deviceLabel } from '../lib/deviceLabel';
 const METRIC_ICONS = {
   bandwidth_in: '↓', bandwidth_out: '↑',
   port_bandwidth_in: '↙', port_bandwidth_out: '↗',
-  cpu: '⚡', mem: '💾', status: '🔴', path: '🔌',
+  cpu: '⚡', mem: '💾', status: '🔴', path: '🔌', link: '🔗',
 };
 const METRIC_KEYS = Object.keys(METRIC_ICONS);
 
@@ -498,10 +498,11 @@ export default function AlertsPage() {
                       fontFamily: 'monospace',
                       color: e.value > (e.threshold || 80) ? '#ef4444' : '#f97316',
                     }}>
-                      {e.value?.toFixed(1)}%
+                      {/* בקו מנותק אלה מספרי כבלים (מנותקים מתוך כלל), לא אחוזים */}
+                      {e.metric === 'link' ? <bdi dir="ltr">{e.value}/{e.threshold}</bdi> : `${e.value?.toFixed(1)}%`}
                     </td>
                     <td style={{ fontFamily: 'monospace', color: 'var(--text-muted)' }}>
-                      {e.threshold}%
+                      {e.metric === 'link' ? '—' : `${e.threshold}%`}
                     </td>
                     <td>
                       {e.resolved_at ? (

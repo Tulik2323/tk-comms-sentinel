@@ -10,8 +10,8 @@ const { deviceLabel } = require('../lib/deviceLabel');
 // מטריקת סף של מכשיר -> סוג ההתראה שהמשתמש בוחר (לטלגרם ולמייל)
 const TELEGRAM_KIND = { bandwidth_in: 'device_bandwidth', bandwidth_out: 'device_bandwidth', cpu: 'cpu', mem: 'mem' };
 
-// סוגי ההתראות שהמייל קיבל לפני שאפשר היה לבחור, ולכן ברירת המחדל כש-email_types לא נשמר מעולם
-const EMAIL_DEFAULT_KINDS = ['device_down', 'device_bandwidth', 'cpu', 'mem', 'port_bandwidth'];
+// ברירת המחדל כש-email_types לא נשמר מעולם: מה שהמייל קיבל לפני שאפשר היה לבחור, וגם קו מנותק
+const EMAIL_DEFAULT_KINDS = ['device_down', 'link_down', 'device_bandwidth', 'cpu', 'mem', 'port_bandwidth'];
 
 function emailKinds() {
   const stored = getSetting('email_types');

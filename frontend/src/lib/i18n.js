@@ -412,6 +412,7 @@ const he = {
     metric_mem:                'זיכרון',
     metric_status:             'סטטוס (DOWN)',
     metric_path:               'נפילת נתיב',
+    metric_link:               'קו בין מתגים',
     metric_reboot:             'אתחול',
 
     // alert message templates
@@ -425,6 +426,8 @@ const he = {
     alert_device_metric:  '{{device}} — {{metric}}: {{value}}% (סף: {{threshold}}%)',
     alert_port_bw:        '{{device}} — פורט {{port}} [{{ifIndex}}]: {{metric}} {{value}}% (סף: {{threshold}}%)',
     alert_path_outage:    'נפילת נתיב: כל {{count}} המכשירים אינם מגיבים בו-זמנית. סביר שזו תקלת ניתוב או חומת אש ולא תקלה במכשירים עצמם.',
+    alert_link_down:      'הקו בין {{device}} לבין {{peer}} מנותק (פורט {{port}})',
+    alert_link_partial:   'חלק מהקו בין {{device}} לבין {{peer}} מנותק: {{down}} מתוך {{total}} כבלים (פורט {{port}})',
 
     // audit log message templates
     audit_settings_updated:   'עדכון הגדרות: {{fields}}',
@@ -806,10 +809,14 @@ const he = {
     tg_types_desc:        'מה שלא מסומן לא יישלח לטלגרם. המייל נקבע בנפרד בהגדרות המייל.',
     tg_kind_device_down:  'מכשיר נפל (DOWN)',
     tg_kind_device_up:    'מכשיר חזר לפעול',
+    tg_kind_link_down:    'קו בין מתגים מנותק',
+    tg_kind_link_up:      'קו בין מתגים חזר',
     em_types_title:       'אילו התראות יישלחו במייל',
     em_types_desc:        'מה שלא מסומן לא יישלח במייל (עדיין נרשם בלוג ההתראות). שעות השקט חלות על המייל.',
     em_kind_device_down:  'מכשיר נפל (DOWN)',
     em_kind_device_up:    'מכשיר חזר לפעול',
+    em_kind_link_down:    'קו בין מתגים מנותק',
+    em_kind_link_up:      'קו בין מתגים חזר',
     em_kind_path_outage:  'נפילת נתיב (כל המכשירים יחד) והחזרה',
     em_kind_device_bandwidth: 'עומס תעבורה כולל במכשיר',
     em_kind_cpu:          'CPU גבוה',
@@ -1371,6 +1378,7 @@ const en = {
     metric_mem:                'Memory',
     metric_status:             'Status (DOWN)',
     metric_path:               'Path Down',
+    metric_link:               'Link between switches',
     metric_reboot:             'Reboot',
 
     // alert message templates
@@ -1384,6 +1392,8 @@ const en = {
     alert_device_metric:  '{{device}} — {{metric}}: {{value}}% (threshold: {{threshold}}%)',
     alert_port_bw:        '{{device}} — port {{port}} [{{ifIndex}}]: {{metric}} {{value}}% (threshold: {{threshold}}%)',
     alert_path_outage:    'Path outage: all {{count}} devices are unresponsive simultaneously. Likely a routing or firewall issue, not the devices themselves.',
+    alert_link_down:      'The link between {{device}} and {{peer}} is down (port {{port}})',
+    alert_link_partial:   'Part of the link between {{device}} and {{peer}} is down: {{down}} of {{total}} cables (port {{port}})',
 
     // audit log message templates
     audit_settings_updated:   'Settings updated: {{fields}}',
@@ -1765,10 +1775,14 @@ const en = {
     tg_types_desc:        'Anything not ticked is not sent to Telegram. Email is chosen separately in the email settings.',
     tg_kind_device_down:  'Device down',
     tg_kind_device_up:    'Device back up',
+    tg_kind_link_down:    'Link between switches down',
+    tg_kind_link_up:      'Link between switches back up',
     em_types_title:       'Which alerts are sent by email',
     em_types_desc:        'Anything not ticked is not emailed (it is still recorded in the alerts log). Quiet hours apply to email.',
     em_kind_device_down:  'Device down',
     em_kind_device_up:    'Device back up',
+    em_kind_link_down:    'Link between switches down',
+    em_kind_link_up:      'Link between switches back up',
     em_kind_path_outage:  'Path outage (all devices at once) and recovery',
     em_kind_device_bandwidth: 'Total traffic load on a device',
     em_kind_cpu:          'High CPU',

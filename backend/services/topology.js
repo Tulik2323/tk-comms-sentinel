@@ -238,4 +238,4 @@ function formatBps(bps) {
   return `${Math.round(bps)} bps`;
 }
 
-module.exports = { getTopologyGraph, portMember };
+module.exports = { getTopologyGraph, portMember, DOWN_STATES };

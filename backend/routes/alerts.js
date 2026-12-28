@@ -19,9 +19,11 @@ router.get('/events', requireAuth, (req, res) => {
   // במקום להציג את ה-message העברי הקפוא שנשמר ב-DB.
   const events = db.prepare(`
     SELECT e.*, ${DEVICE_LABEL_SQL()} AS device_name, d.ip AS device_ip,
-           COALESCE(p.if_alias, p.if_name, p.if_descr) AS port_label
+           COALESCE(p.if_alias, p.if_name, p.if_descr) AS port_label,
+           ${DEVICE_LABEL_SQL('pd')} AS peer_name
     FROM alert_events e
     LEFT JOIN devices d ON d.id = e.device_id
+    LEFT JOIN devices pd ON pd.id = e.peer_device_id
     LEFT JOIN ports   p ON p.device_id = e.device_id AND p.if_index = e.port_if_index
     ${where}
     ORDER BY e.sent_at DESC

@@ -30,6 +30,18 @@ export function formatAlert(a, t) {
     });
   }
 
+  // קו בין שני מתגים: value = כמה כבלים מנותקים, threshold = כמה כבלים בקו
+  if (a.metric === 'link') {
+    if (!a.peer_name) return a.message || '';
+    return t(value >= a.threshold ? 'alert_link_down' : 'alert_link_partial', {
+      device,
+      peer:  a.peer_name,
+      port:  a.port_label || `Port ${a.port_if_index}`,
+      down:  value,
+      total: a.threshold,
+    });
+  }
+
   if (a.metric === 'reboot') {
     return t('alert_device_reboot', { device });
   }

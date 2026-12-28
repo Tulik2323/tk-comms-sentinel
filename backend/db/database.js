@@ -459,6 +459,33 @@ async function initDb() {
     // רק ברגע שהעמודה נוצרת: אירועים קיימים מסומנים כמטופלים, כדי שהפעלת הטלגרם לא תשטוף אותו בהתראות ישנות
     _sqlDb.exec('UPDATE alert_events SET tg_sent_at = 0 WHERE tg_sent_at IS NULL');
   } catch (_) {}
+  // התראה על קו מנותק בין שני מתגים (ראה services/linkWatch.js): באירוע נשמר גם המתג שבצד השני,
+  // ובטבלה הפורטים שבמעקב, כדי שהפעלה מחדש של ה-poller לא תשלח שוב את אותה התראה
+  try { _sqlDb.exec('ALTER TABLE alert_events ADD COLUMN peer_device_id INTEGER'); } catch (_) {}
+  _sqlDb.exec(`
+    CREATE TABLE IF NOT EXISTS link_down_ports (
+      device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      if_index  INTEGER NOT NULL,
+      peer_id   INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      since     INTEGER NOT NULL,
+      status    INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (device_id, if_index, peer_id)
+    )
+  `);
+  // פעם אחת בשדרוג: מי שבחר לקבל התראה על מתג שנפל או חזר מקבל גם את התראות הקו המקבילות.
+  // ה-web וה-poller מריצים את initDb, ורק מי שיצר את הסימון משנה את ההגדרות.
+  if (_sqlDb.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('link_alert_kinds_added', '1')").run().changes === 1) {
+    for (const key of ['email_types', 'telegram_types']) {
+      const stored = _sqlDb.prepare('SELECT value FROM system_settings WHERE key = ?').get(key)?.value;
+      if (stored == null) continue;   // לא נשמר מעולם: ברירת המחדל כבר כוללת את הסוגים החדשים
+      const kinds = String(stored).split(',').map(s => s.trim()).filter(Boolean);
+      for (const [have, add] of [['device_down', 'link_down'], ['device_up', 'link_up']]) {
+        if (kinds.includes(have) && !kinds.includes(add)) kinds.push(add);
+      }
+      _sqlDb.prepare('UPDATE system_settings SET value = ? WHERE key = ?').run(kinds.join(','), key);
+    }
+  }
+
   // מאז מתי יש היסטוריה: נקבע פעם אחת (OR IGNORE), ומשמש לחישוב אחוזי זמינות
   _sqlDb.exec("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('uptime_tracking_since', CAST(unixepoch() AS TEXT))");
 

@@ -15,6 +15,7 @@ const { beat, checkDisk, reportStartupGap } = require('./systemHealth');
 const { deviceLabel } = require('../lib/deviceLabel');
 const { startLoopWatch } = require('./loopWatch');
 const { syncFromArp, dailyScan } = require('./ipam');
+const { checkLinks } = require('./linkWatch');
 
 // Map: deviceId -> last poll timestamp
 const lastPollTime = new Map();
@@ -681,6 +682,12 @@ function startPoller() {
       .catch(err => console.error('[Poller] שליחת התראות פורט לטלגרם נכשלה:', err.message));
   });
   maintainAlerts();
+
+  // קו בין שני מתגים שהתנתק או חזר (ראה services/linkWatch.js). בחצי הדקה, כדי לא להתנגש בשאר המשימות
+  cron.schedule('30 * * * * *', () => {
+    try { checkLinks(); }
+    catch (err) { console.error('[Poller] בדיקת קווים בין מתגים נכשלה:', err.message); }
+  });
 
   // כתובות IP (ראה services/ipam.js): העתקה מטבלאות ה-ARP להיסטוריה כל 10 דקות, ודקה אחרי
   // ההפעלה. סריקת ping יומית ב-10:30, כשרוב המחשבים דלוקים.

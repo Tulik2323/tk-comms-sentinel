@@ -2,6 +2,16 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.11] — 2026-12-28
+
+### Added
+- **Alert when a line between two switches goes down, and when it comes back**, by email and Telegram and in the
+  alert log. It is sent after the next poll of the switch, usually within 7 minutes. A line of several cables reports
+  how many of them are down. A switch that stops answering raises only its own alert, not one per line, and a port
+  shut by an administrator is not reported. More than 3 lines in one check are sent as a single summary.
+- Two new alert types in the settings, for email and Telegram separately. On upgrade they are ticked for whoever
+  already receives the switch down and switch back alerts.
+
 ## [1.18.10] — 2026-12-27
 
 ### Fixed
