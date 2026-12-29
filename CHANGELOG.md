@@ -2,6 +2,15 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.12] — 2026-12-29
+
+### Added
+- **Full screen on the network map.** A new button shows the map over the whole screen, without the side menu and
+  the page title. Esc or the same button returns. Opening a switch leaves full screen.
+
+### Changed
+- The map page now uses the whole height of the window, so the picture is larger without full screen too.
+
 ## [1.18.11] — 2026-12-28
 
 ### Added

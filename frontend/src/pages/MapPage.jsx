@@ -84,6 +84,8 @@ export default function MapPage() {
   const drag         = useRef(null);                       // { type: 'pan' | 'marker', ... }
   const saveTimers   = useRef({});
   const geom         = useRef({});
+  const pageRef      = useRef(null);
+  const [fullscreen, setFullscreen] = useState(false);
   // הקשרים מ-LLDP, אותם נתונים כמו בטופולוגיה (נטען כל דקה)
   const { graph }    = useTopology(60);
 
@@ -95,6 +97,19 @@ export default function MapPage() {
   }, []);
 
   useEffect(() => () => { if (image) URL.revokeObjectURL(image); }, [image]);
+
+  // מסך מלא: כל הדף (לא רק אזור המפה), כדי שגם חלון הריחוף וסרגל העריכה יוצגו. Esc יוצא.
+  useEffect(() => {
+    const onChange = () => setFullscreen(!!pageRef.current && document.fullscreenElement === pageRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  function toggleFullscreen() {
+    setTooltip(null);
+    if (document.fullscreenElement) document.exitFullscreen();
+    else pageRef.current.requestFullscreen().catch(() => {});
+  }
 
   // טען תמונה, מכשירים ומיקומים
   useEffect(() => {
@@ -392,8 +407,9 @@ export default function MapPage() {
   const panel = { background: 'rgba(15, 23, 42, 0.92)', border: '1px solid #334155' };
 
   return (
-    <div style={{ padding: 24, height: 'calc(100vh - 48px)', display: 'flex', flexDirection: 'column' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+    // ממלא את כל הגובה שנשאר מתחת לבאנרים, ובמסך מלא את כל המסך
+    <div ref={pageRef} style={{ padding: fullscreen ? 0 : '12px 16px', flex: 1, minHeight: fullscreen ? 0 : 420, background: 'var(--bg-primary)', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ display: fullscreen ? 'none' : 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
         <h1 style={{ margin: 0, fontSize: 22 }}>🗺️ {t('map_title')}</h1>
         <div style={{ display: 'flex', gap: 8 }}>
           {isAdmin && (
@@ -425,8 +441,8 @@ export default function MapPage() {
             minWidth:     0,
             position:     'relative',
             background:   'var(--bg-card)',
-            border:       '1px solid var(--border)',
-            borderRadius: 12,
+            border:       fullscreen ? 'none' : '1px solid var(--border)',
+            borderRadius: fullscreen ? 0 : 12,
             overflow:     'hidden',
             cursor:       grabbing ? 'grabbing' : 'grab',
             touchAction:  'none',
@@ -597,6 +613,11 @@ export default function MapPage() {
             <span style={{ color: '#cbd5e1', fontSize: 12, minWidth: 42, textAlign: 'center' }}>{Math.round((shown?.zoom ?? 1) * 100)}%</span>
             <button type="button" className="nm-btn nm-btn-ghost" style={{ ...toolButton, minWidth: 34 }} aria-label={t('map_zoom_in')} title={t('map_zoom_in')} onClick={() => zoomAt(1.25)}>+</button>
             <button type="button" className="nm-btn nm-btn-ghost" style={toolButton} onClick={fitAll}>{t('map_fit')}</button>
+            {document.fullscreenEnabled && (
+              <button type="button" className={`nm-btn ${fullscreen ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={fullscreen} onClick={toggleFullscreen}>
+                {t(fullscreen ? 'map_fullscreen_exit' : 'map_fullscreen')}
+              </button>
+            )}
             <button type="button" className="nm-btn nm-btn-ghost" style={toolButton} onClick={focusSwitches} disabled={points.length === 0}>{t('map_focus')}</button>
             <button type="button" className={`nm-btn ${showNames ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={showNames} onClick={() => setShowNames(v => !v)}>{t('map_names')}</button>
             <button type="button" className={`nm-btn ${showSpeeds ? 'nm-btn-primary' : 'nm-btn-ghost'}`} style={toolButton} aria-pressed={showSpeeds} onClick={() => setShowSpeeds(v => !v)}>{t('map_speeds')}</button>
@@ -745,7 +766,7 @@ export default function MapPage() {
         </div>
       )}
 
-      <div style={{ marginTop: 10, fontSize: 11, color: 'var(--text-muted)', textAlign: 'center' }}>
+      <div style={{ display: fullscreen ? 'none' : 'block', marginTop: 6, fontSize: 11, color: 'var(--text-muted)', textAlign: 'center' }}>
         {editMode ? `✏️ ${t('map_edit_hint')}` : t('map_view_hint')}
       </div>
     </div>
