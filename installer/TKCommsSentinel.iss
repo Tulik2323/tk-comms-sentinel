@@ -6,13 +6,15 @@
 ;   activate-version -> new-selfsigned-cert -> write-env -> svc-install
 ;   -> open-firewall -> seed-admin
 ;
-; Compile with (MyAppVersion should match backend\package.json):
+; Compile with (MyAppVersion is required and should match backend\package.json):
 ;   ISCC.exe /DMyAppVersion=1.0.0 TKCommsSentinel.iss
 ; Source files come from ..\package (build-package.ps1's output) -- build
 ; that first. ASCII-only, matching every other script in this project.
 
+; No default on purpose: [Files] ships exactly versions\<MyAppVersion>\, so a
+; forgotten /D would silently build an installer around an old release.
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.0"
+  #error Pass the version: ISCC.exe /DMyAppVersion=x.y.z TKCommsSentinel.iss
 #endif
 #define MyAppName "TK Comms Sentinel"
 #define MyAppPublisher "TK Comms Sentinel"
@@ -47,7 +49,12 @@ DisableWelcomePage=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-Source: "{#PackageDir}\versions\*";   DestDir: "{app}\versions";   Flags: recursesubdirs createallsubdirs
+; Only the version being built. package\versions\ on the build machine keeps
+; every past release, and a wildcard over all of them put each one inside the
+; installer. Older folders already on a target are left in place, so
+; activate-version.ps1 (no -Version = highest) still picks the new one and
+; update.ps1 keeps the previous one to roll back to.
+Source: "{#PackageDir}\versions\{#MyAppVersion}\*"; DestDir: "{app}\versions\{#MyAppVersion}"; Flags: recursesubdirs createallsubdirs
 Source: "{#PackageDir}\node\*";       DestDir: "{app}\node";       Flags: recursesubdirs createallsubdirs
 Source: "{#PackageDir}\tools\*";      DestDir: "{app}\tools";      Flags: recursesubdirs createallsubdirs
 Source: "{#PackageDir}\installer\*";  DestDir: "{app}\installer";  Flags: recursesubdirs createallsubdirs

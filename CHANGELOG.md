@@ -2,6 +2,16 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.13] — 2026-12-29
+
+### Changed
+- **The installer now carries only its own version.** It used to include every past release found on the build
+  machine (61 of them for 1.18.12). On the same files, Setup went from 229 MB to 31 MB and the compile from 322 s
+  to 25 s (the 1.18.11 compile took 1168 s).
+- Installing over an existing copy leaves the version folders already there in place, so rolling back works as
+  before. A fresh install now has only the current version.
+- Compiling `TKCommsSentinel.iss` by hand now requires `/DMyAppVersion`; there is no default version any more.
+
 ## [1.18.12] — 2026-12-29
 
 ### Added
