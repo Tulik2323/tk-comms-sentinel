@@ -2,6 +2,22 @@
 
 All notable changes to TK Comms Sentinel are documented here.
 
+## [1.18.14] — 2026-12-30
+
+### Fixed
+- **The "install update" button works on systems installed with Setup.** It did not: the update feed pointed
+  at the Setup EXE, which the app tried to unzip, and the updater was started in a way that exited without running
+  it. Each release now carries a small signed update package (the new version only), and the updater starts
+  outside the web service, so stopping the service does not stop the update. Its output goes to
+  `data\logs\update.log`.
+- **A new version that does not start is rolled back.** A crash on start made `update.ps1` stop with an error
+  before its rollback, which left both services down. It now returns to the previous version and starts them.
+  Tested with two temporary Windows services: a good update, a release that crashes on start, and one whose
+  poller crashes.
+- Running Setup over an existing install restarts the two services if they are running, so they load the new
+  version.
+- **Installations of 1.18.13 and older cannot update from the button.** Run the new Setup once on top of them.
+
 ## [1.18.13] — 2026-12-29
 
 ### Changed

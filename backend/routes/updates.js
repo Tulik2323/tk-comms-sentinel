@@ -17,11 +17,14 @@
 // === החוזה עם פרויקט המתקין (C:\dev\tkcs-installer) ===
 //   • גרסה מותקנת = קובץ VERSION בשורש ההתקנה (<TKCS_INSTALL_ROOT>\VERSION),
 //     נכתב ע"י activate-version.ps1. semver פשוט (למשל 1.0.0).
-//   • latest.json = { version, date, notes, downloadUrl, sha256, signature }
+//   • latest.json = { version, date, notes, downloadUrl, sha256, signature,
+//                      packageUrl, packageSha256, packageSignature }
+//     שלושת הראשונים אחרי notes מתארים את קובץ ההתקנה המלא (לגרסאות עד 1.18.13; הקוד הזה לא
+//     מתקין ממנו). מתקינים רק מ-package*: קובץ zip של versions\<v>\ בלבד.
 //   • update.ps1 נמצא ב-<TKCS_INSTALL_ROOT>\installer\scripts\update.ps1,
 //     מקבל -SourcePackageDir <תיקייה שכבר חולצה> (מכילה versions\<v>\...),
-//     עושה copy+swap junction+health-check+rollback. חייב לרוץ detached כי
-//     הוא עוצר את שירות ה-backend באמצע.
+//     עושה copy+swap junction+health-check+rollback. חייב לרוץ מחוץ לעץ התהליכים
+//     של השירות, כי הוא עוצר אותו באמצע (ראו launchUpdater).
 const express = require('express');
 const router  = express.Router();
 const path    = require('path');
@@ -119,17 +122,18 @@ async function readFeed() {
     const raw = await resp.json();
     const feed = {
       version:     String((raw && raw.version) || '').trim(),
-      downloadUrl: String((raw && (raw.downloadUrl || raw.download_url)) || '').trim().slice(0, 2048),
-      sha256:      String((raw && raw.sha256) || '').trim().toLowerCase(),
-      signature:   String((raw && raw.signature) || '').trim().slice(0, 512),
+      packageUrl:       String((raw && raw.packageUrl) || '').trim().slice(0, 2048),
+      packageSha256:    String((raw && raw.packageSha256) || '').trim().toLowerCase(),
+      packageSignature: String((raw && raw.packageSignature) || '').trim().slice(0, 512),
       notes:       String((raw && raw.notes) || '').slice(0, 2000),
       publishedAt: String((raw && (raw.date || raw.published_at)) || '').slice(0, 64),
     };
     if (!SEMVER.test(feed.version)) {
       return { ok: false, reason: 'bad_feed', message: 'פורמט הפיד אינו תקין (חסר שדה version)' };
     }
-    const verified = SHA256_HEX.test(feed.sha256) && Boolean(feed.downloadUrl) && Boolean(feed.signature) &&
-                     license.verifyDetached(updateMessage(feed), feed.signature);
+    const signed   = { version: feed.version, sha256: feed.packageSha256, downloadUrl: feed.packageUrl };
+    const verified = SHA256_HEX.test(feed.packageSha256) && Boolean(feed.packageUrl) && Boolean(feed.packageSignature) &&
+                     license.verifyDetached(updateMessage(signed), feed.packageSignature);
     return { ok: true, feed, verified };
   } catch (err) {
     const msg = err.name === 'AbortError'
@@ -185,13 +189,45 @@ router.get('/check', requireAdmin, async (req, res) => {
     latest:          feed.version,
     updateAvailable: cmpSemver(current, feed.version) < 0,
     notes:           feed.notes,
-    downloadUrl:     feed.downloadUrl,
-    sha256:          feed.sha256,
+    downloadUrl:     feed.packageUrl,
+    sha256:          feed.packageSha256,
     publishedAt:     feed.publishedAt,
     verified,   // false = הפיד לא חתום כראוי; התקנה אוטומטית תיחסם
-    warning:     verified ? '' : 'פיד העדכונים אינו חתום על ידי היצרן, ולכן התקנה אוטומטית חסומה',
+    warning:     verified ? '' : feed.packageUrl
+      ? 'פיד העדכונים אינו חתום על ידי היצרן, ולכן התקנה אוטומטית חסומה'
+      : 'פיד העדכונים אינו כולל חבילת עדכון, ולכן התקנה אוטומטית אינה זמינה',
   });
 });
+
+// מחרוזת בגרש בודד של PowerShell
+const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+
+// מפעיל את update.ps1 דרך WMI ולא כתהליך-בן. שתי סיבות:
+//   1. spawn עם detached:true — ה-PowerShell יוצא בקוד 0 בלי להריץ את הסקריפט בכלל (נבדק).
+//   2. בלי detached הוא נשאר בעץ התהליכים של השירות, ו-NSSM 2.24 סוגר את כל העץ כשעוצרים את
+//      השירות, כלומר את המעדכן באמצע העדכון. תהליך שנוצר דרך WMI הוא בן של WmiPrvSE.
+// מחזיר רק אחרי ש-Windows אישר שהתהליך נוצר. הפלט של המעדכן נכתב ל-logFile.
+function launchUpdater({ script, sourceDir, logFile }) {
+  const run = [
+    `$log = ${q(logFile)}`,
+    "('=== ' + (Get-Date -Format s) + ' update ===') | Out-File -Append -LiteralPath $log",
+    'Start-Sleep -Seconds 3', // שהתשובה לדפדפן תצא לפני שהשירות נעצר
+    `try { & ${q(script)} -SourcePackageDir ${q(sourceDir)} *>> $log } catch { $_ | Out-File -Append -LiteralPath $log; exit 1 }`,
+  ].join('; ');
+  const commandLine = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${run}"`;
+
+  return new Promise((resolve, reject) => {
+    // שורת הפקודה עוברת במשתנה סביבה, כדי שלא תצטרך ציטוט נוסף
+    const p = spawn('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command',
+       "$ErrorActionPreference = 'Stop'; " +
+       '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create ' +
+       '-Arguments @{ CommandLine = $env:TKCS_UPDATE_CMD }; exit [int]$r.ReturnValue'],
+      { env: { ...process.env, TKCS_UPDATE_CMD: commandLine }, windowsHide: true });
+    p.on('exit',  c => c === 0 ? resolve() : reject(new Error(`הפעלת המעדכן נכשלה (קוד ${c})`)));
+    p.on('error', reject);
+  });
+}
 
 // ---- הפעלת המעדכן (חוזה עם פרויקט המתקין) ----
 let installing = false;
@@ -221,6 +257,10 @@ router.post('/install', requireAdmin, async (req, res) => {
     if (!got.ok) return res.json({ started: false, reason: got.reason, message: got.message });
 
     const { feed, verified } = got;
+    if (!feed.packageUrl) {
+      return refuse('no_package',
+        'פיד העדכונים אינו כולל חבילת עדכון. אפשר לעדכן בהרצת קובץ ההתקנה החדש.');
+    }
     if (!verified) {
       return refuse('unsigned',
         'פיד העדכונים אינו חתום כראוי על ידי היצרן (חתימה או sha256 חסרים או שגויים) — העדכון בוטל.');
@@ -235,7 +275,7 @@ router.post('/install', requireAdmin, async (req, res) => {
 
     let parsedUrl;
     try {
-      parsedUrl = new URL(feed.downloadUrl);
+      parsedUrl = new URL(feed.packageUrl);
       if (parsedUrl.protocol !== 'https:') throw new Error('not https');
     } catch {
       return refuse('invalid_url', 'כתובת ההורדה בפיד אינה תקינה (נדרש HTTPS).');
@@ -243,6 +283,14 @@ router.post('/install', requireAdmin, async (req, res) => {
 
     // גרסה מאומתת ל-semver בלבד, כדי שלא תוכל לשמש בנתיב הקבצים או בפקודה
     const safeVersion = SEMVER.test(feed.version) ? feed.version : 'new';
+    const root        = process.env.TKCS_INSTALL_ROOT.trim();
+    // update.ps1 מסרב להעתיק על תיקייה קיימת (למשל אחרי ניסיון שנכשל וחזר אחורה)
+    if (fs.existsSync(path.join(root, 'versions', safeVersion))) {
+      return refuse('version_exists',
+        `התיקייה versions\\${safeVersion} כבר קיימת, כנראה מניסיון עדכון קודם שנכשל. ` +
+        'בדוק את data\\logs\\update.log, מחק את התיקייה ונסה שוב.');
+    }
+    const logDir      = path.join(process.env.TKCS_DATA_DIR || path.join(root, 'data'), 'logs');
     const workDir     = path.join(process.env.TKCS_DATA_DIR || os.tmpdir(), 'tkcs-updates');
     const zipPath     = path.join(workDir, `update-${safeVersion}.zip`);
     const extractDir  = path.join(workDir, `extract-${safeVersion}`);
@@ -255,41 +303,37 @@ router.post('/install', requireAdmin, async (req, res) => {
 
     // 2. אימות שלמות — חובה. ה-sha256 חתום יחד עם הפיד, ולכן חבילה אחרת נדחית.
     const got256 = crypto.createHash('sha256').update(dl.buf).digest('hex');
-    if (got256 !== feed.sha256) {
+    if (got256 !== feed.packageSha256) {
       return refuse('checksum', 'בדיקת שלמות הקובץ נכשלה (sha256 לא תואם) — העדכון בוטל.');
     }
     fs.writeFileSync(zipPath, dl.buf);
 
-    // 3. חילוץ — Expand-Archive (פעולת קובץ מקומית, בלי TLS)
+    // 3. חילוץ — ZipFile של .NET (פעולת קובץ מקומית, בלי TLS). לא Expand-Archive: על אותה חבילה הוא
+    //    לקח כ-110 שניות במקום כ-4, קרוב מדי לזמן שהדפדפן מוכן לחכות.
     try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch (_) {}
     await new Promise((resolve, reject) => {
       const p = spawn('powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
-         `Expand-Archive -LiteralPath "${zipPath}" -DestinationPath "${extractDir}" -Force`],
+        ['-NoProfile', '-NonInteractive', '-Command',
+         "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+         `[System.IO.Compression.ZipFile]::ExtractToDirectory(${q(zipPath)}, ${q(extractDir)})`],
         { windowsHide: true });
       p.on('exit',  c => c === 0 ? resolve() : reject(new Error(`חילוץ נכשל (קוד ${c})`)));
       p.on('error', reject);
     });
 
-    // 4. תשובה ללקוח *לפני* הפעלת המעדכן — כי update.ps1 עוצר את השירות הזה
+    // 4. הפעלת המעדכן. הוא ממתין כמה שניות לפני שהוא עוצר את השירות, כך שהתשובה יוצאת קודם.
+    fs.mkdirSync(logDir, { recursive: true });
+    try {
+      await launchUpdater({ script, sourceDir: extractDir, logFile: path.join(logDir, 'update.log') });
+    } catch (e) {
+      logAudit('error', 'admin', 'update_ps1_failed', { error: e.message },
+        { username: req.user?.username, ip: req.ip });
+      return res.json({ started: false, reason: 'error', message: e.message });
+    }
     logAudit('warn', 'admin', 'update_triggered', { version: safeVersion },
       { username: req.user?.username, ip: req.ip });
     res.json({ started: true,
       message: `העדכון לגרסה ${safeVersion} החל. המערכת תופעל מחדש בקרוב.` });
-
-    // 5. אחרי שהתשובה נשלחה — הפעל את update.ps1 מנותק (ישרוד את עצירת השירות)
-    res.on('finish', () => {
-      try {
-        const child = spawn('powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-           '-File', script, '-SourcePackageDir', extractDir],
-          { detached: true, stdio: 'ignore', windowsHide: true });
-        child.unref();
-      } catch (e) {
-        logAudit('error', 'admin', 'update_ps1_failed', { error: e.message },
-          { username: req.user?.username, ip: req.ip });
-      }
-    });
   } catch (err) {
     logAudit('error', 'admin', 'update_failed', { error: err.message },
       { username: req.user?.username, ip: req.ip });

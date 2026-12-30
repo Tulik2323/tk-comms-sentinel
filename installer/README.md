@@ -147,6 +147,15 @@ way the flat layout was validated.**
 
 ## Updating an install
 
+**From the app** (Admin > system updates): `backend/routes/updates.js` downloads
+the `packageUrl` zip named by the signed feed (`docs/latest.json`), checks its
+SHA256, extracts it and starts `update.ps1` through WMI, so the updater is not a
+child of the web service it has to stop. Output goes to `data\logs\update.log`.
+`deploy-local.ps1` builds that zip with `make-update-zip.ps1` and attaches it to
+the GitHub release.
+
+**By hand:**
+
 ```powershell
 & "<InstallRoot>\installer\scripts\update.ps1" -SourcePackageDir 'C:\path\to\extracted-version-only-package'
 ```

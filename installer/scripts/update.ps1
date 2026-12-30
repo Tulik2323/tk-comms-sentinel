@@ -15,7 +15,8 @@
     4. Repoint "current" at the new version (activate-version.ps1).
     5. Start both services.
     6. Health-check https://localhost:<HTTPS_PORT>/api/health for up to
-       -HealthTimeoutSec. On failure: repoint "current" back, restart the
+       -HealthTimeoutSec. On failure, or if a service does not start:
+       repoint "current" back, restart the
        services on the previous version, and exit with an error -- the
        previous version's files were never touched, so this is a clean
        rollback, not a reinstall.
@@ -168,9 +169,14 @@ function Stop-Both {
     if ($svc -and $svc.Status -ne 'Stopped') { Stop-Service -Name $n -Force }
   }
 }
+# A release that crashes on start leaves its NSSM service Paused and Start-Service throws. That is a
+# failed update like any other, so report it to the caller instead of stopping before the rollback.
 function Start-Both {
-  Start-Service -Name $WebServiceName
-  Start-Service -Name $PollerServiceName
+  $started = $true
+  foreach ($n in @($WebServiceName, $PollerServiceName)) {
+    try { Start-Service -Name $n } catch { Write-Host "[update] $($_.Exception.Message)"; $started = $false }
+  }
+  return $started
 }
 
 Write-Host "[update] Stopping services..."
@@ -181,15 +187,18 @@ Stop-Both
 
 # --- 5. Start on the new version ---
 Write-Host "[update] Starting services on $newVersion..."
-Start-Both
+$started = Start-Both
 
 # --- 6. Health check, with automatic rollback on failure ---
 $envPath    = Join-Path $InstallRoot 'data\.env'
 $httpsPort  = [int](Get-EnvValue $envPath 'HTTPS_PORT')
 if (-not $httpsPort) { $httpsPort = 9443 }
 
-Write-Host "[update] Health-checking https://localhost:$httpsPort/api/health (timeout ${HealthTimeoutSec}s)..."
-$ok = Test-HealthEndpoint -NodeExe $NodeExe -Port $httpsPort -TimeoutSec $HealthTimeoutSec
+$ok = $false
+if ($started) {
+  Write-Host "[update] Health-checking https://localhost:$httpsPort/api/health (timeout ${HealthTimeoutSec}s)..."
+  $ok = Test-HealthEndpoint -NodeExe $NodeExe -Port $httpsPort -TimeoutSec $HealthTimeoutSec
+}
 
 if ($ok) {
   Write-Host ""
@@ -209,8 +218,8 @@ if ($NoRollback -or -not $previousVersion) {
 Write-Host "[update] Rolling back to $previousVersion..."
 Stop-Both
 & (Join-Path $PSScriptRoot 'activate-version.ps1') -InstallRoot $InstallRoot -Version $previousVersion
-Start-Both
-$rollbackOk = Test-HealthEndpoint -NodeExe $NodeExe -Port $httpsPort -TimeoutSec $HealthTimeoutSec
+$rollbackStarted = Start-Both
+$rollbackOk = (Test-HealthEndpoint -NodeExe $NodeExe -Port $httpsPort -TimeoutSec $HealthTimeoutSec) -and $rollbackStarted
 if ($rollbackOk) {
   Write-Host "[update] Rollback to $previousVersion succeeded and is healthy."
 } else {

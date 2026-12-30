@@ -137,8 +137,12 @@ Set-NssmService -Name $PollerServiceName -Script 'poller-service.js' `
 if ($Start) {
   Write-Host ""
   Write-Host "[svc] Starting services..."
-  Start-Service -Name $WebServiceName
-  Start-Service -Name $PollerServiceName
+  # Running Setup over an existing install reaches here with the services possibly still up on the
+  # old version: Start-Service would leave them there, so restart whatever is already running.
+  foreach ($name in @($WebServiceName, $PollerServiceName)) {
+    if ((Get-Service -Name $name).Status -eq 'Running') { Restart-Service -Name $name -Force }
+    else { Start-Service -Name $name }
+  }
   Get-Service -Name $WebServiceName, $PollerServiceName | Format-Table Name, Status -AutoSize
 } else {
   Write-Host ""
